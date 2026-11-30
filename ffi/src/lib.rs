@@ -51,6 +51,12 @@ struct FfiResponse<T> {
     error: Option<String>,
 }
 
+#[derive(Serialize)]
+struct UpdateResult {
+    updated: bool,
+    new_records: usize,
+}
+
 fn make_response<T: Serialize>(result: Result<T, String>) -> *mut c_char {
     let payload = match result {
         Ok(data) => FfiResponse {
@@ -114,6 +120,21 @@ fn init_ffi_logger() {
     });
 }
 
+#[cfg(test)]
+mod tests {
+    use super::UpdateResult;
+
+    #[test]
+    fn update_result_includes_new_record_count() {
+        let result = UpdateResult {
+            updated: true,
+            new_records: 7,
+        };
+        let json = serde_json::to_string(&result).expect("update result should serialize");
+        assert_eq!(json, r#"{"updated":true,"new_records":7}"#);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn bdu_parser_free_string(value: *mut c_char) {
     if value.is_null() {
@@ -150,8 +171,11 @@ pub extern "C" fn bdu_parser_update(postgres_url: *const c_char) -> *mut c_char 
 
         runtime.block_on(async move {
             let db = BD::new(&postgres_url).await?;
-            db.update().await?;
-            Ok(serde_json::json!({ "updated": true }))
+            let new_records = db.update().await?;
+            Ok(UpdateResult {
+                updated: true,
+                new_records,
+            })
         })
     })();
 

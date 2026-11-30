@@ -14,7 +14,8 @@ type ffiResponse[T any] struct {
 }
 
 type updateResponse struct {
-	Updated bool `json:"updated"`
+	Updated    bool `json:"updated"`
+	NewRecords *int `json:"new_records"`
 }
 
 type generateReportsResponse struct {
@@ -90,6 +91,9 @@ func TestGenerateReportsViaFFI(t *testing.T) {
 	}
 	if updateResult.Data == nil || !updateResult.Data.Updated {
 		t.Fatalf("expected updated=true in response, got: %s", updateRaw)
+	}
+	if updateResult.Data.NewRecords == nil {
+		t.Fatalf("expected new_records in response, got: %s", updateRaw)
 	}
 
 	reportsRaw := GenerateReports(databaseURL, sbomPath, reportBasePath, true)

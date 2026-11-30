@@ -196,7 +196,7 @@ impl BD {
     /// Обновление Базы данных БДУ.
     /// Необходимо чтобы в системе стоял *wget*.
     /// Не поддерживается Windows
-    pub async fn update(&self) -> Result<(), String> {
+    pub async fn update(&self) -> Result<usize, String> {
         info!("Starting BDU dataset refresh");
         let tmp_dir = TempDir::new("BDUParser")
             .map_err(|e| format!("Не могу создать временную папку: {}", e))?;
@@ -399,7 +399,7 @@ impl BD {
     }
 
     #[allow(dead_code)]
-    async fn upload(&self, components: &Vec<Component>) -> Result<(), String> {
+    async fn upload(&self, components: &Vec<Component>) -> Result<usize, String> {
         info!("Uploading {} BDU records to PostgreSQL", components.len());
         self.client
             .batch_execute(
@@ -825,7 +825,7 @@ impl BD {
             }
         }
         info!("Stored {}/{} new BDU records", counter, components.len());
-        Ok(())
+        Ok(counter)
     }
 }
 
