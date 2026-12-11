@@ -1,12 +1,15 @@
 use std::{
     fs,
+    path::Path,
     process::{Command, Output},
 };
 
 // #![crate_name = "doc"]
 use crate::{
     bdu::{self, Component, xlsx_parser},
+    cyclonedx::{self, BomComponent, ParsedBom},
     sbom5,
+    storage::{DatabaseConfig, Storage},
 };
 use log::{debug, error, info};
 use postgres::types::Json;
@@ -24,7 +27,8 @@ pub struct Bugs {
 
 pub struct BD {
     ///
-    client: tokio_postgres::Client,
+    client: Option<tokio_postgres::Client>,
+    storage: Option<Storage>,
 }
 
 impl BD {
@@ -47,7 +51,10 @@ impl BD {
                         error!("PostgreSQL connection task failed: {}", e);
                     }
                 });
-                Ok(Self { client: _client })
+                Ok(Self {
+                    client: Some(_client),
+                    storage: None,
+                })
             }
             Err(err) => {
                 error!("Failed to open PostgreSQL connection: {}", err);
@@ -71,13 +78,41 @@ impl BD {
                         error!("Default PostgreSQL connection task failed: {}", e);
                     }
                 });
-                Ok(Self { client: _client })
+                Ok(Self {
+                    client: Some(_client),
+                    storage: None,
+                })
             }
             Err(err) => {
                 error!("Failed to open default PostgreSQL connection: {}", err);
                 Err(format!("Error connect: {}", err))
             }
         }
+    }
+
+    pub async fn sqlite(path: impl AsRef<Path>) -> Result<Self, String> {
+        let storage = Storage::open(DatabaseConfig::Sqlite {
+            path: path.as_ref().to_path_buf(),
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(Self {
+            client: None,
+            storage: Some(storage),
+        })
+    }
+
+    pub async fn from_database_url(database_url: &str) -> Result<Self, String> {
+        if let Some(path) = database_url.strip_prefix("sqlite://") {
+            return Self::sqlite(path).await;
+        }
+        Self::new(&database_url.to_string()).await
+    }
+
+    fn postgres_client(&self) -> Result<&tokio_postgres::Client, String> {
+        self.client
+            .as_ref()
+            .ok_or_else(|| "PostgreSQL client is not available for this backend".to_string())
     }
 
     async fn find_bug_bd_one_query(&self, id: i32, full: bool) -> Result<Vec<Bugs>, String> {
@@ -174,10 +209,11 @@ impl BD {
                 public.sbom_components.name ASC,
                 public.sbom_components.version ASC;";
         }
-        let row =
-            self.client.query(query, &[&id]).await.map_err(|e| {
-                format!("Failed to query vulnerabilities for SBOM id {}: {}", id, e)
-            })?;
+        let row = self
+            .postgres_client()?
+            .query(query, &[&id])
+            .await
+            .map_err(|e| format!("Failed to query vulnerabilities for SBOM id {}: {}", id, e))?;
 
         let mut bugs = Vec::<Bugs>::new();
         for r in row {
@@ -222,6 +258,12 @@ impl BD {
             let _ = tmp_dir.close();
             if let Some(components) = bdu_components {
                 info!("Parsed {} BDU records from XLSX dataset", components.len());
+                if let Some(storage) = &self.storage {
+                    return storage
+                        .upsert_bdu(&components)
+                        .await
+                        .map_err(|error| error.to_string());
+                }
                 return self.upload(&components).await;
             } else {
                 error!("Failed to parse downloaded BDU XLSX dataset");
@@ -241,9 +283,8 @@ impl BD {
 
     #[allow(dead_code)]
     /// Поиск уязвимостей в sbom файле.
-    /// Работает только на Linux. Для работы требуется cyclonedx-linux-x64 в системе для работы.
-    /// При загрузке файла, происходит попытка сконвертировать файл в sbom v1.5 json для общей работы.
-    /// Сохраняется только удачно сконвертированный sbom.
+    /// Поддерживает CycloneDX XML и JSON версий 1.0–1.7.
+    /// Нормализованный SBOM сохраняется в выбранном storage backend.
     ///
     /// # Arguments
     ///
@@ -255,153 +296,95 @@ impl BD {
     /// Хранить ли сырой пришедший файл?
     pub async fn find(&self, foo: &String, full: bool) -> Result<Vec<Bugs>, String> {
         info!("Starting SBOM analysis for {}", foo);
-        let output = if cfg!(target_os = "windows") {
-            error!("SBOM analysis is not supported on Windows");
-            return Err("Windows platform doesn`t support yet".to_string());
-        } else {
-            process_file(foo).map_err(|e| {
-                let message = format!("Failed to normalize SBOM file {}: {}", foo, e);
-                error!("{}", message);
-                message
-            })?;
-            debug!("Converting SBOM {} to CycloneDX 1.5 JSON", foo);
-            run_command(
-                Command::new("cyclonedx") // TODO: change ? ./cyclonedx-linux-x64
-                    .arg("convert")
-                    .args([
-                        "--input-file",
-                        foo,
-                        "--output-format",
-                        "json",
-                        "--output-version",
-                        "v1_5",
-                    ]),
-                &format!("Failed to convert SBOM {} with cyclonedx", foo),
-            )?
-        };
-        let sbom: sbom5::Root;
-        let sbom_id: i32;
-        if output.status.success() {
-            let cin = String::from_utf8(output.stdout)
-                .map_err(|e| format!("CycloneDX output for {} is not valid UTF-8: {}", foo, e))?;
-            let ans = self
-                .client
-                .query(
-                    "
-            INSERT INTO public.\"SBOM_raw\" (sbom) VALUES ($1) RETURNING id;
-            ",
-                    &[&json!(&cin)],
-                )
+        let source =
+            fs::read(foo).map_err(|error| format!("Failed to read SBOM {}: {}", foo, error))?;
+        let parsed = cyclonedx::parse_path(Path::new(foo)).map_err(|error| {
+            let message = format!("Failed to normalize SBOM file {}: {}", foo, error);
+            error!("{}", message);
+            message
+        })?;
+
+        if let Some(storage) = &self.storage {
+            let stored = storage
+                .save_sbom(&source, &parsed)
                 .await
-                .map_err(|e| format!("Failed to insert raw SBOM for {}: {}", foo, e))?;
-            sbom_id = ans
-                .first()
-                .map(|row| row.get::<_, i32>(0))
-                .ok_or_else(|| format!("SBOM insert for {} returned no id", foo))?;
-            sbom = serde_json::from_str::<sbom5::Root>(&cin)
-                .map_err(|e| format!("CycloneDX output for {} is not valid JSON: {}", foo, e))?;
-        } else {
-            let ret = format!(
-                "Convert error for {}: Status: {} Stderr: {}",
-                foo,
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
-            error!("{}", &ret);
-            return Err(ret);
+                .map_err(|error| error.to_string())?;
+            let bugs = storage
+                .find_bugs(stored.id, full)
+                .await
+                .map_err(|error| error.to_string())?;
+            return Ok(bugs
+                .into_iter()
+                .map(|bug| Bugs {
+                    component: bom_component_to_sbom(&bug.component),
+                    vuln: bug.vuln,
+                })
+                .collect());
         }
 
-        if let Some(sbom_component) = &sbom.components {
-            debug!(
-                "SBOM {} contains {} top-level components",
-                foo,
-                sbom_component.len()
-            );
-            let re = Regex::new(
-                r"(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)|(?<major_2>\d+)\.(?<minor_2>\d+)|(?<major_3>\d+)"
-            ).map_err(|e| format!("Failed to build SBOM version regex: {}", e))?;
-            let mut rows = Vec::new();
-            let mut count =
-                self.find_components_recursive(sbom_component, &re, &sbom_id, &mut rows);
-            for (name, version, major, minor, patch, sbom_id, raw_json) in rows {
-                if
-                    self.client
-                        .execute(
-                            "INSERT INTO public.sbom_components (name, version, major, minor, patch, \"SBOM_raw\", \"raw\") VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (name, version, \"SBOM_raw\") DO NOTHING",
-                            &[
-                                &name,
-                                &version,
-                                &Some(major),
-                                &Some(minor),
-                                &Some(patch),
-                                &sbom_id,
-                                &raw_json,
-                            ]
-                        ).await
-                        .map_err(|e| format!("Failed to insert SBOM component {}: {}", name, e))? >
-                    0
-                {
-                    count += 1;
-                }
-            }
-            info!(
-                "Stored {}/{} SBOM components for SBOM id {}",
-                count,
-                sbom_component.len(),
-                sbom_id
-            );
-        } else {
-            error!("SBOM {} does not contain components", foo);
+        let cin = serde_json::to_string(&normalized_sbom_json(&parsed))
+            .map_err(|error| format!("Failed to serialize normalized SBOM {}: {}", foo, error))?;
+        let ans = self
+            .postgres_client()?
+            .query(
+                "INSERT INTO public.\"SBOM_raw\" (sbom) VALUES ($1) RETURNING id;",
+                &[&json!(&cin)],
+            )
+            .await
+            .map_err(|error| format!("Failed to insert raw SBOM for {}: {}", foo, error))?;
+        let sbom_id = ans
+            .first()
+            .map(|row| row.get::<_, i32>(0))
+            .ok_or_else(|| format!("SBOM insert for {} returned no id", foo))?;
+        let components: Vec<sbom5::Component> = parsed
+            .components
+            .iter()
+            .map(bom_component_to_sbom)
+            .collect();
+        if components.is_empty() {
             return Err("No one sbom components".to_string());
         }
-        self.find_bug_bd_one_query(sbom_id, full).await
-    }
 
-    fn find_components_recursive<'a>(
-        &'a self,
-        components: &'a Vec<sbom5::Component>,
-        re: &Regex,
-        _id: &'a i32,
-        out: &mut Vec<(
-            &'a str,
-            Option<&'a String>,
-            i32,
-            i32,
-            i32,
-            i32,
-            serde_json::Value,
-        )>,
-    ) -> i32 {
+        let re = Regex::new(
+            r"(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)|(?<major_2>\d+)\.(?<minor_2>\d+)|(?<major_3>\d+)",
+        )
+        .map_err(|error| format!("Failed to build SBOM version regex: {}", error))?;
         let mut count = 0;
-        for component in components {
+        for component in &components {
             let major = parse_version_fragment(
                 component.version.as_ref(),
-                re,
+                &re,
                 &["major", "major_2", "major_3"],
             );
             let minor =
-                parse_version_fragment(component.version.as_ref(), re, &["minor", "minor_2"]);
-            let ver = parse_version_fragment(component.version.as_ref(), re, &["patch"]);
-            out.push((
-                &component.name,
-                component.version.as_ref(),
-                major,
-                minor,
-                ver,
-                *_id,
-                json!(component),
-            ));
-            if let Some(c) = &component.components {
-                count += self.find_components_recursive(&c, re, _id, out);
+                parse_version_fragment(component.version.as_ref(), &re, &["minor", "minor_2"]);
+            let patch = parse_version_fragment(component.version.as_ref(), &re, &["patch"]);
+            if self
+                .postgres_client()?
+                .execute(
+                    "INSERT INTO public.sbom_components (name, version, major, minor, patch, \"SBOM_raw\", \"raw\") VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (name, version, \"SBOM_raw\") DO NOTHING",
+                    &[&component.name, &component.version, &Some(major), &Some(minor), &Some(patch), &sbom_id, &json!(component)],
+                )
+                .await
+                .map_err(|error| format!("Failed to insert SBOM component {}: {}", component.name, error))?
+                > 0
+            {
+                count += 1;
             }
         }
-        count
+        info!(
+            "Stored {}/{} SBOM components for SBOM id {}",
+            count,
+            components.len(),
+            sbom_id
+        );
+        self.find_bug_bd_one_query(sbom_id, full).await
     }
 
     #[allow(dead_code)]
     async fn upload(&self, components: &Vec<Component>) -> Result<usize, String> {
         info!("Uploading {} BDU records to PostgreSQL", components.len());
-        self.client
+        self.postgres_client()?
             .batch_execute(
                 "
             BEGIN;
@@ -495,7 +478,7 @@ impl BD {
             )
             .await
             .expect("Error batch_execute");
-        self.client
+        self.postgres_client()?
             .batch_execute(
                 "
                 BEGIN;
@@ -536,7 +519,7 @@ impl BD {
         ).unwrap();
         let mut counter = 0;
         for component in components {
-            let _k = self.client
+            let _k = self.postgres_client()?
                 .query(
                     "SELECT public.\"BDU\".id FROM public.\"BDU\" WHERE public.\"BDU\".id = $1 LIMIT 1",
                     &[&component.id]
@@ -545,7 +528,7 @@ impl BD {
             if _k.is_empty() {
                 counter += 1;
                 // TODO: Настроить правильные поля, к примеру время как время
-                let _ = self.client
+                let _ = self.postgres_client()?
                     .execute(
                         "INSERT INTO public.\"BDU\" (
                     id, 
@@ -600,7 +583,7 @@ impl BD {
                 {
                     if versions.len() > 0 {
                         for version in versions {
-                            let _ = self.client
+                            let _ = self.postgres_client()?
                                 .execute(
                                     "INSERT INTO public.components (
                                             name, 
@@ -741,7 +724,7 @@ impl BD {
                         if let Some(names) = &component.name {
                             for name in names {
                                 let _ = self
-                                    .client
+                                    .postgres_client()?
                                     .execute(
                                         "INSERT INTO public.components (
                                         name, 
@@ -780,7 +763,7 @@ impl BD {
                 }
                 if let Some(platforms) = &component.platforms {
                     for platform in platforms {
-                        let pl = self.client
+                        let pl = self.postgres_client()?
                             .query(
                                 "SELECT public.platform.pkey FROM public.platform WHERE ((name = $1) AND (version = $2)) LIMIT 1",
                                 &[&platform.name, &platform.version]
@@ -791,7 +774,7 @@ impl BD {
                                 // TODO: по сути оно не нужно, так как не может быть иначе
                                 let _id: i32 = r.get(0);
                                 let _ = self
-                                    .client
+                                    .postgres_client()?
                                     .execute(
                                         "INSERT INTO public.\"BDU_platform\" (
                                             \"bdu_id\", 
@@ -804,7 +787,7 @@ impl BD {
                             }
                             continue;
                         }
-                        let pl = self.client
+                        let pl = self.postgres_client()?
                             .query(
                                 "INSERT INTO public.platform (name, version) VALUES ($1, $2) returning pkey",
                                 &[&platform.name, &platform.version]
@@ -813,7 +796,7 @@ impl BD {
                         for r in pl {
                             // TODO: по сути оно не нужно, так как не может быть иначе
                             let _id: i32 = r.get(0);
-                            let _ = self.client
+                            let _ = self.postgres_client()?
                                 .execute(
                                     "INSERT INTO public.\"BDU_platform\" (\"bdu_id\", platform) VALUES ($1, $2)",
                                     &[&component.id, &_id]
@@ -831,48 +814,49 @@ impl BD {
 
 pub fn load_sbom_components(foo: &String) -> Result<Vec<sbom5::Component>, String> {
     info!("Loading SBOM components for report summary from {}", foo);
-    if cfg!(target_os = "windows") {
-        error!("SBOM analysis is not supported on Windows");
-        return Err("Windows platform doesn`t support yet".to_string());
-    }
-
-    process_file(foo).map_err(|e| format!("Failed to normalize SBOM file {}: {}", foo, e))?;
-    let output = run_command(
-        Command::new("cyclonedx").arg("convert").args([
-            "--input-file",
-            foo,
-            "--output-format",
-            "json",
-            "--output-version",
-            "v1_5",
-        ]),
-        &format!("Failed to convert SBOM {} with cyclonedx", foo),
-    )?;
-
-    if !output.status.success() {
-        return Err(format!(
-            "Convert error for {}: Status: {} Stderr: {}",
-            foo,
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-
-    let cin = String::from_utf8(output.stdout)
-        .map_err(|e| format!("CycloneDX output for {} is not valid UTF-8: {}", foo, e))?;
-    let sbom = serde_json::from_str::<sbom5::Root>(&cin)
-        .map_err(|e| format!("CycloneDX output for {} is not valid JSON: {}", foo, e))?;
-
-    let mut components = Vec::new();
-    if let Some(sbom_components) = &sbom.components {
-        flatten_components(sbom_components, &mut components);
-    }
-
-    Ok(components)
+    let parsed = cyclonedx::parse_path(Path::new(foo))
+        .map_err(|error| format!("Failed to normalize SBOM file {}: {}", foo, error))?;
+    Ok(parsed
+        .components
+        .iter()
+        .map(bom_component_to_sbom)
+        .collect())
 }
 
-use serde_json::Value;
-use std::error::Error;
+fn bom_component_to_sbom(component: &BomComponent) -> sbom5::Component {
+    sbom5::Component {
+        type_field: "library".to_string(),
+        bom_ref: component.bom_ref.clone(),
+        group: component.group.clone(),
+        name: component.name.clone(),
+        version: component.version.clone(),
+        purl: component.purl.clone(),
+        ..Default::default()
+    }
+}
+
+fn normalized_sbom_json(parsed: &ParsedBom) -> serde_json::Value {
+    if !parsed.document.is_null() {
+        return parsed.document.clone();
+    }
+    json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": parsed.spec_version.to_string(),
+        "version": 1,
+        "components": parsed.components.iter().map(|component| {
+            let mut value = serde_json::Map::new();
+            value.insert("type".to_string(), json!("library"));
+            value.insert("name".to_string(), json!(component.name));
+            if let Some(version) = &component.version {
+                value.insert("version".to_string(), json!(version));
+            }
+            if let Some(purl) = &component.purl {
+                value.insert("purl".to_string(), json!(purl));
+            }
+            serde_json::Value::Object(value)
+        }).collect::<Vec<_>>(),
+    })
+}
 
 fn run_command(command: &mut Command, context: &str) -> Result<Output, String> {
     command.output().map_err(|e| format!("{}: {}", context, e))
@@ -889,49 +873,4 @@ fn parse_version_fragment(version: Option<&String>, re: &Regex, capture_names: &
             })
         })
         .unwrap_or_default()
-}
-
-fn remove_hashes_fields(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            map.remove("hashes");
-            for v in map.values_mut() {
-                remove_hashes_fields(v);
-            }
-        }
-        Value::Array(arr) => {
-            for v in arr {
-                remove_hashes_fields(v);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn flatten_components(components: &[sbom5::Component], out: &mut Vec<sbom5::Component>) {
-    for component in components {
-        let mut flat = component.clone();
-        flat.components = None;
-        out.push(flat);
-
-        if let Some(children) = &component.components {
-            flatten_components(children, out);
-        }
-    }
-}
-
-fn process_file(full_path: &str) -> Result<(), Box<dyn Error>> {
-    // Читаем файл как строку
-    let content = fs::read_to_string(full_path)?;
-
-    // Пытаемся распарсить как JSON
-    let mut json_value: Value = serde_json::from_str(&content)?;
-
-    // Удаляем все поля "hashes"
-    remove_hashes_fields(&mut json_value);
-
-    // Записываем обратно в файл (если нужно)
-    fs::write(full_path, serde_json::to_string_pretty(&json_value)?)?;
-
-    Ok(())
 }
