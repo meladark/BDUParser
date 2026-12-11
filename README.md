@@ -96,9 +96,26 @@ CLI поддерживает CycloneDX XML и JSON версий 1.0–1.7:
 ```bash
 bdu convert --input bom.xml --output bom.json --output-version 1.7
 bdu scan bom.json
-bdu scan bom.json --database postgresql://bdu:bdu@localhost:5433/bdu --json
-bdu update
-bdu report bom.json --output-prefix report
+bdu scan bom.json --database postgresql://bdu:bdu@localhost:5433/bdu --output-mode json
+bdu scan bom.json --json  # compatibility alias for --output-mode json
+bdu update --output-mode json
+bdu report bom.json --output-prefix report --output-mode json
+```
+
+`scan`, `update` и `report` по умолчанию печатают человекочитаемую сводку.
+Флаг `--output-mode json` возвращает единый объект с полями `command`, `status`,
+`summary`, `data` и `warnings`. В `scan.summary` доступны число находок,
+затронутых компонентов и распределение по severity; `update.data` содержит
+счётчики новых, обновлённых и неизменившихся записей; `report.data` содержит
+список созданных PDF, XLSX и HTML-файлов.
+
+`convert` сохраняет CycloneDX-документ в `stdout` или в `--output` и пишет
+статус в `stderr`. Для JSON-статуса используется `--output-mode json`; `--quiet`
+подавляет успешный статус и warnings, оставляя ошибки видимыми. Это позволяет
+без служебного текста передавать BOM в следующий процесс:
+
+```bash
+bdu convert --input bom.xml --output-format json --output-mode json > bom.json
 ```
 
 По умолчанию используется локальная SQLite-база `bdu.sqlite`. Путь можно

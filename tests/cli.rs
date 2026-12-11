@@ -47,6 +47,7 @@ fn convert_command_supports_stdin_and_stdout() {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), input).unwrap();
@@ -54,8 +55,78 @@ fn convert_command_supports_stdin_and_stdout() {
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stdout.contains("schema/bom/1.7"));
     assert!(stdout.contains("<name>openssl</name>"));
+    assert!(!stdout.contains("Converted"));
+    assert!(stderr.contains("Converted"));
+}
+
+#[test]
+fn convert_command_json_status_stays_in_stderr() {
+    let input = br#"{
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "version": 1,
+        "components": [{"type": "library", "name": "openssl"}]
+    }"#;
+    let mut child = bdu_command()
+        .args([
+            "convert",
+            "--input-format",
+            "json",
+            "--output-format",
+            "json",
+            "--output-mode",
+            "json",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input).unwrap();
+    let output = child.wait_with_output().unwrap();
+
+    assert!(output.status.success());
+    let bom: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let status: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(bom["bomFormat"], "CycloneDX");
+    assert_eq!(status["command"], "convert");
+    assert_eq!(status["status"], "ok");
+    assert_eq!(status["summary"]["input_format"], "json");
+    assert_eq!(status["summary"]["input_version"], "1.7");
+    assert_eq!(status["summary"]["output_format"], "json");
+    assert_eq!(status["summary"]["output_version"], "1.7");
+    assert_eq!(status["summary"]["components"], 1);
+    assert!(status["warnings"].is_array());
+}
+
+#[test]
+fn convert_command_quiet_mode_suppresses_success_status() {
+    let input = br#"{"bomFormat":"CycloneDX","specVersion":"1.0","version":1,"metadata":{"timestamp":"2026-01-01T00:00:00Z"},"components":[{"type":"library","name":"openssl","description":"optional"}]}"#;
+    let mut child = bdu_command()
+        .args([
+            "convert",
+            "--input-format",
+            "json",
+            "--output-format",
+            "xml",
+            "--output-version",
+            "1.7",
+            "--quiet",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input).unwrap();
+    let output = child.wait_with_output().unwrap();
+
+    assert!(output.status.success());
+    assert!(!output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
 }
 
 #[test]

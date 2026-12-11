@@ -8,7 +8,7 @@ use std::{
 
 use bdu_parser::{
     bd::{BD, load_sbom_components},
-    cyclonedx::{BomFormat, SpecVersion, convert_bytes},
+    cyclonedx::{BomFormat, SpecVersion, convert_bytes, parse_bytes},
     get_excel, get_html, get_pdf_with_components_and_source,
 };
 use clap::{Parser, Subcommand};
@@ -116,8 +116,17 @@ fn run(cli: Cli) -> Result<(), CliError> {
             input_format,
             output_format,
             output_version,
-            ..
-        } => convert(input, output, input_format, output_format, output_version),
+            output_mode,
+            quiet,
+        } => convert(
+            input,
+            output,
+            input_format,
+            output_format,
+            output_version,
+            output_mode.unwrap_or(OutputMode::Human),
+            quiet,
+        ),
         Commands::Update {
             database,
             output_mode,
@@ -151,6 +160,8 @@ fn convert(
     input_format: Option<String>,
     output_format: Option<String>,
     output_version: Option<String>,
+    output_mode: OutputMode,
+    quiet: bool,
 ) -> Result<(), CliError> {
     let input_bytes = match &input {
         Some(path) => fs::read(path).map_err(|error| CliError::runtime(error.to_string()))?,
@@ -182,19 +193,86 @@ fn convert(
         .transpose()
         .map_err(|error| CliError::usage(error.to_string()))?;
 
+    let parsed = parse_bytes(&input_bytes, input_format)
+        .map_err(|error| CliError::runtime(error.to_string()))?;
+    let target_version = output_version.unwrap_or(parsed.spec_version);
     let result = convert_bytes(&input_bytes, input_format, output_format, output_version)
         .map_err(|error| CliError::runtime(error.to_string()))?;
-    for warning in result.warnings {
-        eprintln!("warning: {}", warning);
-    }
+    let warnings = result
+        .warnings
+        .into_iter()
+        .map(|warning| warning.to_string())
+        .collect::<Vec<_>>();
     match output {
         Some(path) => {
-            fs::write(path, result.output).map_err(|error| CliError::runtime(error.to_string()))
+            fs::write(&path, result.output)
+                .map_err(|error| CliError::runtime(error.to_string()))?;
+            if !quiet {
+                emit_convert_status(
+                    output_mode,
+                    &parsed,
+                    output_format,
+                    target_version,
+                    parsed.components.len(),
+                    warnings,
+                    Some(path.to_string_lossy().as_ref()),
+                )?;
+            }
+            Ok(())
         }
-        None => io::stdout()
-            .write_all(&result.output)
-            .map_err(|error| CliError::runtime(error.to_string())),
+        None => {
+            let output_bytes = result.output;
+            io::stdout()
+                .write_all(&output_bytes)
+                .map_err(|error| CliError::runtime(error.to_string()))?;
+            if !quiet {
+                emit_convert_status(
+                    output_mode,
+                    &parsed,
+                    output_format,
+                    target_version,
+                    parsed.components.len(),
+                    warnings,
+                    None,
+                )?;
+            }
+            Ok(())
+        }
     }
+}
+
+fn emit_convert_status(
+    output_mode: OutputMode,
+    parsed: &bdu_parser::cyclonedx::ParsedBom,
+    output_format: BomFormat,
+    output_version: SpecVersion,
+    component_count: usize,
+    warnings: Vec<String>,
+    destination: Option<&str>,
+) -> Result<(), CliError> {
+    let envelope = output::convert_envelope(
+        &parsed.format.to_string(),
+        &parsed.spec_version.to_string(),
+        &output_format.to_string(),
+        &output_version.to_string(),
+        component_count,
+        warnings.clone(),
+        destination,
+    );
+    match output_mode {
+        OutputMode::Human => {
+            eprint!("{}", output::render_convert_human(&envelope));
+            for warning in warnings {
+                eprintln!("warning: {}", warning);
+            }
+        }
+        OutputMode::Json => eprintln!(
+            "{}",
+            serde_json::to_string_pretty(&envelope)
+                .map_err(|error| CliError::runtime(error.to_string()))?
+        ),
+    }
+    Ok(())
 }
 
 fn format_from_path(path: &Path) -> Option<BomFormat> {
