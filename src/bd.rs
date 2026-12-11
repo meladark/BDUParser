@@ -14,11 +14,11 @@ use crate::{
 use log::{debug, error, info};
 use postgres::types::Json;
 use regex::Regex;
-use serde_derive::Serialize;
+use serde_derive::{Deserialize, Serialize};
 use serde_json::json;
 use tempdir::TempDir;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Bugs {
     pub component: sbom5::Component,
     pub vuln: bdu::Component,

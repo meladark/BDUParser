@@ -13,6 +13,9 @@ use bdu_parser::{
 };
 use clap::{Parser, Subcommand};
 
+#[path = "bdu/output.rs"]
+mod output;
+
 #[derive(Debug, Parser)]
 #[command(name = "bdu", version, about = "Analyze CycloneDX SBOMs against BDU")]
 struct Cli {
