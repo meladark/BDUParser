@@ -16,6 +16,7 @@ use typst::{
     text::{Font, FontBook},
 };
 pub mod bd;
+pub mod cyclonedx;
 mod bdu;
 mod sbom5;
 
