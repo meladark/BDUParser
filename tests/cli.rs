@@ -1,4 +1,19 @@
-use std::process::{Command, Stdio};
+use std::{
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+fn empty_scan_fixture(label: &str) -> (PathBuf, PathBuf) {
+    let database =
+        std::env::temp_dir().join(format!("bdu-cli-{label}-{}.sqlite", std::process::id()));
+    let sbom = std::env::temp_dir().join(format!("bdu-cli-{label}-{}.json", std::process::id()));
+    std::fs::write(
+        &sbom,
+        br#"{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"name":"openssl"}]}"#,
+    )
+    .unwrap();
+    (database, sbom)
+}
 
 fn bdu_command() -> Command {
     Command::new(std::env::var("CARGO_BIN_EXE_bdu").expect("bdu binary path"))
@@ -45,13 +60,36 @@ fn convert_command_supports_stdin_and_stdout() {
 
 #[test]
 fn scan_command_uses_sqlite_by_default_when_database_is_explicit() {
-    let database = std::env::temp_dir().join(format!("bdu-cli-{}.sqlite", std::process::id()));
-    let sbom = std::env::temp_dir().join(format!("bdu-cli-{}.json", std::process::id()));
-    std::fs::write(
-        &sbom,
-        br#"{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"name":"openssl"}]}"#,
-    )
-    .unwrap();
+    let (database, sbom) = empty_scan_fixture("json");
+
+    let output = bdu_command()
+        .args([
+            "scan",
+            sbom.to_str().unwrap(),
+            "--database",
+            database.to_str().unwrap(),
+            "--output-mode",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["command"], "scan");
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["summary"]["findings"], 0);
+    assert_eq!(value["summary"]["affected_components"], 0);
+    assert_eq!(value["data"]["findings"], serde_json::json!([]));
+    assert_eq!(value["warnings"], serde_json::json!([]));
+
+    let _ = std::fs::remove_file(database);
+    let _ = std::fs::remove_file(sbom);
+}
+
+#[test]
+fn scan_command_keeps_json_compatibility_alias() {
+    let (database, sbom) = empty_scan_fixture("alias");
 
     let output = bdu_command()
         .args([
@@ -65,7 +103,33 @@ fn scan_command_uses_sqlite_by_default_when_database_is_explicit() {
         .unwrap();
 
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "[]");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["command"], "scan");
+    assert_eq!(value["data"]["findings"], serde_json::json!([]));
+
+    let _ = std::fs::remove_file(database);
+    let _ = std::fs::remove_file(sbom);
+}
+
+#[test]
+fn scan_command_human_output_explains_empty_result() {
+    let (database, sbom) = empty_scan_fixture("human");
+
+    let output = bdu_command()
+        .args([
+            "scan",
+            sbom.to_str().unwrap(),
+            "--database",
+            database.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Database:"));
+    assert!(stdout.contains("Matching: version-aware"));
+    assert!(stdout.contains("No vulnerabilities found"));
 
     let _ = std::fs::remove_file(database);
     let _ = std::fs::remove_file(sbom);

@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 
 #[path = "bdu/output.rs"]
 mod output;
+use output::{OutputMode, render_scan_human, scan_envelope};
 
 #[derive(Debug, Parser)]
 #[command(name = "bdu", version, about = "Analyze CycloneDX SBOMs against BDU")]
@@ -37,10 +38,16 @@ enum Commands {
         output_format: Option<String>,
         #[arg(long)]
         output_version: Option<String>,
+        #[arg(long, value_enum)]
+        output_mode: Option<OutputMode>,
+        #[arg(long)]
+        quiet: bool,
     },
     Update {
         #[arg(long, default_value = "bdu.sqlite")]
         database: String,
+        #[arg(long, value_enum)]
+        output_mode: Option<OutputMode>,
     },
     Scan {
         sbom: PathBuf,
@@ -50,6 +57,8 @@ enum Commands {
         full: bool,
         #[arg(long)]
         json: bool,
+        #[arg(long, value_enum)]
+        output_mode: Option<OutputMode>,
     },
     Report {
         sbom: PathBuf,
@@ -59,6 +68,8 @@ enum Commands {
         output_prefix: String,
         #[arg(long)]
         full: bool,
+        #[arg(long, value_enum)]
+        output_mode: Option<OutputMode>,
     },
 }
 
@@ -102,19 +113,22 @@ fn run(cli: Cli) -> Result<(), CliError> {
             input_format,
             output_format,
             output_version,
+            ..
         } => convert(input, output, input_format, output_format, output_version),
-        Commands::Update { database } => run_async(update(database)),
+        Commands::Update { database, .. } => run_async(update(database)),
         Commands::Scan {
             sbom,
             database,
             full,
             json,
-        } => run_async(scan(sbom, database, full, json)),
+            output_mode,
+        } => run_async(scan(sbom, database, full, json, output_mode)),
         Commands::Report {
             sbom,
             database,
             output_prefix,
             full,
+            ..
         } => run_async(report(sbom, database, output_prefix, full)),
     }
 }
@@ -203,29 +217,39 @@ async fn scan(
     database: String,
     full: bool,
     json_output: bool,
+    output_mode: Option<OutputMode>,
 ) -> Result<(), CliError> {
+    let output_mode = resolve_output_mode(output_mode, json_output)?;
     let db = BD::from_database_url(&database)
         .await
         .map_err(CliError::runtime)?;
     let sbom_path = sbom.to_string_lossy().into_owned();
     let bugs = db.find(&sbom_path, full).await.map_err(CliError::runtime)?;
-    if json_output {
-        println!(
+    match output_mode {
+        OutputMode::Json => println!(
             "{}",
-            serde_json::to_string_pretty(&bugs)
+            serde_json::to_string_pretty(&scan_envelope(&sbom_path, &database, full, &bugs,))
                 .map_err(|error| CliError::runtime(error.to_string()))?
-        );
-    } else {
-        for bug in bugs {
-            println!(
-                "{}@{} {}",
-                bug.component.name,
-                bug.component.version.as_deref().unwrap_or(""),
-                bug.vuln.id
-            );
-        }
+        ),
+        OutputMode::Human => print!("{}", render_scan_human(&sbom_path, &database, full, &bugs)),
     }
     Ok(())
+}
+
+fn resolve_output_mode(
+    output_mode: Option<OutputMode>,
+    json_alias: bool,
+) -> Result<OutputMode, CliError> {
+    if json_alias && output_mode.is_some() {
+        return Err(CliError::usage(
+            "--json cannot be combined with --output-mode",
+        ));
+    }
+    Ok(if json_alias {
+        OutputMode::Json
+    } else {
+        output_mode.unwrap_or(OutputMode::Human)
+    })
 }
 
 async fn report(
