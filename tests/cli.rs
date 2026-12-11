@@ -254,8 +254,11 @@ fn report_command_json_output_describes_empty_result() {
     assert!(output.status.success());
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["command"], "report");
+    assert_eq!(value["summary"]["vulnerabilities"], 0);
+    assert_eq!(value["summary"]["affected_components"], 0);
     assert_eq!(value["data"]["generated"], false);
     assert_eq!(value["data"]["artifacts"], serde_json::json!([]));
+    assert_eq!(value["warnings"], serde_json::json!([]));
 
     let _ = std::fs::remove_file(database);
     let _ = std::fs::remove_file(sbom);

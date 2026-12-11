@@ -171,7 +171,7 @@ pub extern "C" fn bdu_parser_update(postgres_url: *const c_char) -> *mut c_char 
 
         runtime.block_on(async move {
             let db = BD::new(&postgres_url).await?;
-            let new_records = db.update().await?;
+            let new_records = db.update_with_stats().await?.new_records;
             Ok(UpdateResult {
                 updated: true,
                 new_records,
@@ -190,7 +190,7 @@ pub extern "C" fn bdu_parser_update_database(database_url: *const c_char) -> *mu
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
         runtime.block_on(async move {
             let db = BD::from_database_url(&database_url).await?;
-            let new_records = db.update().await?;
+            let new_records = db.update_with_stats().await?.new_records;
             Ok(UpdateResult {
                 updated: true,
                 new_records,

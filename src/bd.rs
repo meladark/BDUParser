@@ -30,6 +30,19 @@ pub struct BD {
     storage: Option<Storage>,
 }
 
+#[cfg(test)]
+mod compatibility_tests {
+    use super::BD;
+
+    #[allow(dead_code)]
+    async fn legacy_update_result_type(database: &BD) -> Result<(), String> {
+        database.update().await
+    }
+
+    #[test]
+    fn legacy_update_signature_remains_compilable() {}
+}
+
 impl BD {
     #[allow(dead_code)]
     /// Создание нового подключения.
@@ -213,8 +226,8 @@ impl BD {
     /// Обновление Базы данных БДУ.
     /// Необходимо чтобы в системе стоял *wget*.
     /// Не поддерживается Windows
-    pub async fn update(&self) -> Result<usize, String> {
-        Ok(self.update_with_stats().await?.new_records)
+    pub async fn update(&self) -> Result<(), String> {
+        self.update_with_stats().await.map(|_| ())
     }
 
     pub async fn update_with_stats(&self) -> Result<BduUpdateStats, String> {

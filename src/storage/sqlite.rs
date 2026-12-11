@@ -325,7 +325,17 @@ mod tests {
         let storage = SqliteStorage::open(path.clone()).await.unwrap();
         let mut records = vec![
             bdu_record("BDU:openssl", "openssl", Vec::new()),
-            bdu_record("BDU:zlib", "zlib", Vec::new()),
+            bdu_record(
+                "BDU:zlib",
+                "zlib",
+                vec![Version {
+                    from: Some("2.0".to_string()),
+                    to: None,
+                    only: None,
+                    inclusive: false,
+                    name: "zlib".to_string(),
+                }],
+            ),
             bdu_record("BDU:curl", "curl", Vec::new()),
         ];
 
@@ -340,13 +350,31 @@ mod tests {
         assert_eq!(second.new_records, 0);
         assert_eq!(second.updated_records, 0);
         assert_eq!(second.unchanged_records, 3);
+        let unchanged_range: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT from_version, to_version FROM bdu_version_ranges WHERE bdu_id = ?",
+        )
+        .bind("BDU:zlib")
+        .fetch_one(&storage.pool)
+        .await
+        .unwrap();
+        assert_eq!(unchanged_range.0.as_deref(), Some("2.0"));
+        assert_eq!(unchanged_range.1, None);
 
-        records[1].desc_vuln = Some("updated description".to_string());
+        records[1].versions[0].from = Some("4.0".to_string());
         let third = storage.upsert_bdu_with_stats(&records).await.unwrap();
         assert_eq!(third.total_records, 3);
         assert_eq!(third.new_records, 0);
         assert_eq!(third.updated_records, 1);
         assert_eq!(third.unchanged_records, 2);
+        let updated_range: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT from_version, to_version FROM bdu_version_ranges WHERE bdu_id = ?",
+        )
+        .bind("BDU:zlib")
+        .fetch_one(&storage.pool)
+        .await
+        .unwrap();
+        assert_eq!(updated_range.0.as_deref(), Some("4.0"));
+        assert_eq!(updated_range.1, None);
 
         drop(storage);
         let _ = std::fs::remove_file(path);
