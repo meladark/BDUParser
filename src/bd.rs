@@ -107,7 +107,15 @@ impl BD {
             return Self::sqlite(path).await;
         }
         if database_url.starts_with("postgres://") || database_url.starts_with("postgresql://") {
-            Self::new(&database_url.to_string()).await
+            let storage = Storage::open(DatabaseConfig::Postgres {
+                url: database_url.to_string(),
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            Ok(Self {
+                client: None,
+                storage: Some(storage),
+            })
         } else {
             Self::sqlite(database_url).await
         }
