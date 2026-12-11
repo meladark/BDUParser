@@ -1,3 +1,5 @@
+mod postgres;
+mod postgres_migration;
 mod sqlite;
 
 use std::path::PathBuf;
@@ -8,6 +10,7 @@ use thiserror::Error;
 
 use crate::cyclonedx::{BomComponent, ParsedBom, SpecVersion};
 
+pub use postgres::{PostgresSchemaKind, PostgresStorage, classify_postgres_schema};
 pub use sqlite::SqliteStorage;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,15 +45,16 @@ pub struct StoredSbom {
 #[derive(Clone)]
 pub enum Storage {
     Sqlite(SqliteStorage),
+    Postgres(PostgresStorage),
 }
 
 impl Storage {
     pub async fn open(config: DatabaseConfig) -> Result<Self, StorageError> {
         match config {
             DatabaseConfig::Sqlite { path } => Ok(Self::Sqlite(SqliteStorage::open(path).await?)),
-            DatabaseConfig::Postgres { .. } => Err(StorageError::UnsupportedBackend(
-                "PostgreSQL is added in the next storage backend task".to_string(),
-            )),
+            DatabaseConfig::Postgres { url } => {
+                Ok(Self::Postgres(PostgresStorage::open(url).await?))
+            }
         }
     }
 
@@ -61,12 +65,14 @@ impl Storage {
     ) -> Result<StoredSbom, StorageError> {
         match self {
             Self::Sqlite(storage) => storage.save_sbom(source_bytes, parsed).await,
+            Self::Postgres(storage) => storage.save_sbom(source_bytes, parsed).await,
         }
     }
 
     pub async fn sbom_document_count(&self) -> Result<i64, StorageError> {
         match self {
             Self::Sqlite(storage) => storage.sbom_document_count().await,
+            Self::Postgres(storage) => storage.sbom_document_count().await,
         }
     }
 }
