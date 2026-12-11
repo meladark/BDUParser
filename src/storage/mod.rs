@@ -42,6 +42,12 @@ pub struct StoredSbom {
     pub cached: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredBug {
+    pub component: BomComponent,
+    pub vuln: crate::bdu::Component,
+}
+
 #[derive(Clone)]
 pub enum Storage {
     Sqlite(SqliteStorage),
@@ -73,6 +79,27 @@ impl Storage {
         match self {
             Self::Sqlite(storage) => storage.sbom_document_count().await,
             Self::Postgres(storage) => storage.sbom_document_count().await,
+        }
+    }
+
+    pub(crate) async fn upsert_bdu(
+        &self,
+        records: &[crate::bdu::Component],
+    ) -> Result<usize, StorageError> {
+        match self {
+            Self::Sqlite(storage) => storage.upsert_bdu(records).await,
+            Self::Postgres(storage) => storage.upsert_bdu(records).await,
+        }
+    }
+
+    pub(crate) async fn find_bugs(
+        &self,
+        document_id: i64,
+        full: bool,
+    ) -> Result<Vec<StoredBug>, StorageError> {
+        match self {
+            Self::Sqlite(storage) => storage.find_bugs(document_id, full).await,
+            Self::Postgres(storage) => storage.find_bugs(document_id, full).await,
         }
     }
 }
