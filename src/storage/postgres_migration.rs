@@ -20,7 +20,7 @@ pub(crate) async fn migrate_intermediate(pool: &PgPool) -> Result<(), StorageErr
         let group: Option<String> = row.try_get("group_name")?;
         let purl: Option<String> = row.try_get("purl")?;
         let normalized_raw_json = serde_json::to_string(&serde_json::json!({
-            "bom-ref": bom_ref.clone(),
+            "bom_ref": bom_ref.clone(),
             "group": group.clone(),
             "name": name.clone(),
             "version": version.clone(),
@@ -47,7 +47,10 @@ pub(crate) async fn migrate_intermediate(pool: &PgPool) -> Result<(), StorageErr
     Ok(())
 }
 
-pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
+pub(crate) async fn migrate_legacy(
+    pool: &PgPool,
+    migrate_legacy_sbom: bool,
+) -> Result<(), StorageError> {
     let mut transaction = pool.begin().await?;
 
     let vulnerabilities =
@@ -97,6 +100,11 @@ pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
         .bind(row.try_get::<Option<i32>, _>("to_patch")?.unwrap_or_default())
         .execute(&mut *transaction)
         .await?;
+    }
+
+    if !migrate_legacy_sbom {
+        transaction.commit().await?;
+        return Ok(());
     }
 
     let documents = sqlx::query(r#"SELECT id, sbom::text FROM public."SBOM_raw""#)
@@ -159,7 +167,7 @@ pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
                 .and_then(Value::as_str)
                 .map(str::to_string);
             let normalized_raw_json = serde_json::to_string(&serde_json::json!({
-                "bom-ref": bom_ref.clone(),
+                "bom_ref": bom_ref.clone(),
                 "group": group.clone(),
                 "name": name.clone(),
                 "version": version.clone(),
