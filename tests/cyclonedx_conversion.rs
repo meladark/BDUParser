@@ -79,6 +79,27 @@ fn reports_optional_xml_fields_that_are_not_needed_for_search() {
 }
 
 #[test]
+fn omits_bom_ref_when_converting_to_versions_before_1_5() {
+    let input = br#"{
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "version": 1,
+        "components": [{"type": "library", "bom-ref": "pkg-a", "name": "openssl"}]
+    }"#;
+
+    let result = convert_bytes(
+        input,
+        None,
+        BomFormat::Json,
+        Some(SpecVersion::V1_4),
+    )
+    .unwrap();
+    let output = String::from_utf8(result.output).unwrap();
+
+    assert!(!output.contains("bom-ref"));
+}
+
+#[test]
 fn rejects_component_without_name() {
     let input = br#"{
         "bomFormat": "CycloneDX",

@@ -73,8 +73,10 @@ fn minimal_document(components: &[BomComponent], version: SpecVersion) -> Value 
         .map(|component| {
             let mut object = Map::new();
             object.insert("type".to_string(), Value::String("library".to_string()));
-            if let Some(reference) = &component.bom_ref {
-                object.insert("bom-ref".to_string(), Value::String(reference.clone()));
+            if version >= SpecVersion::V1_5 {
+                if let Some(reference) = &component.bom_ref {
+                    object.insert("bom-ref".to_string(), Value::String(reference.clone()));
+                }
             }
             if let Some(group) = &component.group {
                 object.insert("group".to_string(), Value::String(group.clone()));
@@ -113,8 +115,10 @@ fn serialize_xml(components: &[BomComponent], version: SpecVersion) -> Vec<u8> {
     output.push_str("  <components>\n");
     for component in components {
         output.push_str("    <component type=\"library\"");
-        if let Some(reference) = &component.bom_ref {
-            output.push_str(&format!(" bom-ref=\"{}\"", escape_xml(reference)));
+        if version >= SpecVersion::V1_5 {
+            if let Some(reference) = &component.bom_ref {
+                output.push_str(&format!(" bom-ref=\"{}\"", escape_xml(reference)));
+            }
         }
         output.push_str(">\n");
         if let Some(group) = &component.group {
