@@ -33,6 +33,12 @@ func Update(postgresURL string) string {
 	return takeCString(C.bdu_parser_update(postgresURLC))
 }
 
+func UpdateDatabase(databaseURL string) string {
+	databaseURLC := C.CString(databaseURL)
+	defer C.free(unsafe.Pointer(databaseURLC))
+	return takeCString(C.bdu_parser_update_database(databaseURLC))
+}
+
 func GenerateReports(postgresURL, sbomPath, reportName string, full bool) string {
 	postgresURLC := C.CString(postgresURL)
 	sbomPathC := C.CString(sbomPath)
@@ -42,4 +48,23 @@ func GenerateReports(postgresURL, sbomPath, reportName string, full bool) string
 	defer C.free(unsafe.Pointer(reportNameC))
 
 	return takeCString(C.bdu_parser_generate_reports(postgresURLC, sbomPathC, reportNameC, C.bool(full)))
+}
+
+func FindJSONDatabase(databaseURL, sbomPath string, full bool) string {
+	databaseURLC := C.CString(databaseURL)
+	sbomPathC := C.CString(sbomPath)
+	defer C.free(unsafe.Pointer(databaseURLC))
+	defer C.free(unsafe.Pointer(sbomPathC))
+	return takeCString(C.bdu_parser_find_json_database(databaseURLC, sbomPathC, C.bool(full)))
+}
+
+func GenerateReportsDatabase(databaseURL, sbomPath, reportName string, full bool) string {
+	databaseURLC := C.CString(databaseURL)
+	sbomPathC := C.CString(sbomPath)
+	reportNameC := C.CString(reportName)
+	defer C.free(unsafe.Pointer(databaseURLC))
+	defer C.free(unsafe.Pointer(sbomPathC))
+	defer C.free(unsafe.Pointer(reportNameC))
+
+	return takeCString(C.bdu_parser_generate_reports_database(databaseURLC, sbomPathC, reportNameC, C.bool(full)))
 }

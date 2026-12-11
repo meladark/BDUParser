@@ -183,6 +183,25 @@ pub extern "C" fn bdu_parser_update(postgres_url: *const c_char) -> *mut c_char 
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn bdu_parser_update_database(database_url: *const c_char) -> *mut c_char {
+    init_ffi_logger();
+    let result = (|| {
+        let database_url = read_required_string(database_url, "database_url")?;
+        let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+        runtime.block_on(async move {
+            let db = BD::from_database_url(&database_url).await?;
+            let new_records = db.update().await?;
+            Ok(UpdateResult {
+                updated: true,
+                new_records,
+            })
+        })
+    })();
+
+    make_response(result)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn bdu_parser_find_json(
     postgres_url: *const c_char,
     sbom_path: *const c_char,
@@ -196,6 +215,26 @@ pub extern "C" fn bdu_parser_find_json(
 
         runtime.block_on(async move {
             let db = BD::new(&postgres_url).await?;
+            db.find(&sbom_path, full).await
+        })
+    })();
+
+    make_response(result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bdu_parser_find_json_database(
+    database_url: *const c_char,
+    sbom_path: *const c_char,
+    full: bool,
+) -> *mut c_char {
+    init_ffi_logger();
+    let result = (|| {
+        let database_url = read_required_string(database_url, "database_url")?;
+        let sbom_path = read_required_string(sbom_path, "sbom_path")?;
+        let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+        runtime.block_on(async move {
+            let db = BD::from_database_url(&database_url).await?;
             db.find(&sbom_path, full).await
         })
     })();
@@ -219,6 +258,54 @@ pub extern "C" fn bdu_parser_generate_reports(
 
         runtime.block_on(async move {
             let db = BD::new(&postgres_url).await?;
+            let components = load_sbom_components(&sbom_path)?;
+            let vulns = db.find(&sbom_path, full).await?;
+            let count = vulns.len();
+
+            if count == 0 {
+                return Ok(serde_json::json!({
+                    "generated": false,
+                    "vulnerabilities": 0,
+                }));
+            }
+
+            get_pdf_with_components_and_source(
+                vulns.clone(),
+                components,
+                Some(&sbom_path),
+                &report_name,
+            )?;
+            get_excel(vulns.clone(), &report_name)?;
+            get_html(vulns, &report_name)?;
+
+            Ok(serde_json::json!({
+                "generated": true,
+                "vulnerabilities": count,
+                "pdf_path": format!("{}.pdf", report_name),
+                "xlsx_path": format!("{}.xlsx", report_name),
+                "html_path": format!("{}.html", report_name),
+            }))
+        })
+    })();
+
+    make_response(result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bdu_parser_generate_reports_database(
+    database_url: *const c_char,
+    sbom_path: *const c_char,
+    report_name: *const c_char,
+    full: bool,
+) -> *mut c_char {
+    init_ffi_logger();
+    let result = (|| {
+        let database_url = read_required_string(database_url, "database_url")?;
+        let sbom_path = read_required_string(sbom_path, "sbom_path")?;
+        let report_name = read_required_string(report_name, "report_name")?;
+        let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+        runtime.block_on(async move {
+            let db = BD::from_database_url(&database_url).await?;
             let components = load_sbom_components(&sbom_path)?;
             let vulns = db.find(&sbom_path, full).await?;
             let count = vulns.len();
