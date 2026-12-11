@@ -31,8 +31,16 @@ pub fn parse_bytes(input: &[u8], format: Option<BomFormat>) -> Result<ParsedBom,
             | SpecVersion::V1_5
             | SpecVersion::V1_6
             | SpecVersion::V1_7),
-        ) => parse_modern(input, format, version)
-            .or_else(|_| legacy::parse_legacy(input, format, version)),
+        ) => match parse_modern(input, format, version) {
+            Ok(parsed) => Ok(parsed),
+            Err(error)
+                if format == BomFormat::Json
+                    || (format == BomFormat::Xml && is_modern_xml_compatibility_error(&error)) =>
+            {
+                legacy::parse_legacy(input, format, version)
+            }
+            Err(error) => Err(error),
+        },
         (BomFormat::Xml, version) => legacy::parse_legacy(input, BomFormat::Xml, version),
         (BomFormat::Json, version) => legacy::parse_legacy(input, BomFormat::Json, version),
     }
@@ -65,6 +73,11 @@ fn detect_format(input: &[u8]) -> BomFormat {
         Some(b'<') => BomFormat::Xml,
         _ => BomFormat::Json,
     }
+}
+
+fn is_modern_xml_compatibility_error(error: &ConversionError) -> bool {
+    let message = error.to_string();
+    message.contains("missing field `version`") || message.contains("required field version")
 }
 
 fn minimal_document(components: &[BomComponent], version: SpecVersion) -> Value {

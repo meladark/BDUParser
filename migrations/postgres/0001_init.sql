@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS sbom_documents (
     normalized_json TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS sbom_components (
+CREATE TABLE IF NOT EXISTS bdu_sbom_components (
     id BIGSERIAL PRIMARY KEY,
     document_id BIGINT NOT NULL REFERENCES sbom_documents(id) ON DELETE CASCADE,
     bom_ref TEXT,
@@ -46,8 +46,8 @@ CREATE TABLE IF NOT EXISTS sbom_components (
     UNIQUE (document_id, name, version, purl)
 );
 
-CREATE INDEX IF NOT EXISTS idx_sbom_components_name
-    ON sbom_components(name);
+CREATE INDEX IF NOT EXISTS idx_bdu_sbom_components_name
+    ON bdu_sbom_components(name);
 
-CREATE INDEX IF NOT EXISTS idx_sbom_components_document
-    ON sbom_components(document_id);
+CREATE INDEX IF NOT EXISTS idx_bdu_sbom_components_document
+    ON bdu_sbom_components(document_id);

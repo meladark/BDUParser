@@ -114,7 +114,7 @@ impl PostgresStorage {
         .await?;
         for component in &parsed.components {
             sqlx::query(
-                "INSERT INTO sbom_components (document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            "INSERT INTO bdu_sbom_components (document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             )
             .bind(document_id)
             .bind(&component.bom_ref)
@@ -201,9 +201,9 @@ impl PostgresStorage {
         full: bool,
     ) -> Result<Vec<StoredBug>, StorageError> {
         let query = if full {
-            "SELECT sc.raw_json, bv.raw_json FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 ORDER BY sc.name, sc.version"
+            "SELECT sc.raw_json, bv.raw_json FROM bdu_sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 ORDER BY sc.name, sc.version"
         } else {
-            "SELECT sc.raw_json, bv.raw_json FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 AND (sc.version = vr.only_version OR (vr.only_version IS NULL AND (vr.from_version IS NULL OR sc.major > vr.from_major OR (sc.major = vr.from_major AND sc.minor > vr.from_minor) OR (sc.major = vr.from_major AND sc.minor = vr.from_minor AND sc.patch >= vr.from_patch)) AND (vr.to_version IS NULL OR (vr.inclusive = TRUE AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch <= vr.to_patch))) OR (vr.inclusive = FALSE AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch < vr.to_patch)))))) ORDER BY sc.name, sc.version"
+            "SELECT sc.raw_json, bv.raw_json FROM bdu_sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 AND (sc.version = vr.only_version OR (vr.only_version IS NULL AND (vr.from_version IS NULL OR sc.major > vr.from_major OR (sc.major = vr.from_major AND sc.minor > vr.from_minor) OR (sc.major = vr.from_major AND sc.minor = vr.from_minor AND sc.patch >= vr.from_patch)) AND (vr.to_version IS NULL OR (vr.inclusive = TRUE AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch <= vr.to_patch))) OR (vr.inclusive = FALSE AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch < vr.to_patch)))))) ORDER BY sc.name, sc.version"
         };
         let rows = sqlx::query_as::<_, (String, String)>(query)
             .bind(document_id)
@@ -221,7 +221,7 @@ impl PostgresStorage {
 
     async fn load_components(&self, document_id: i64) -> Result<Vec<BomComponent>, StorageError> {
         let rows = sqlx::query_as::<_, ComponentRow>(
-            "SELECT bom_ref, group_name, name, version, purl, raw_json FROM sbom_components WHERE document_id = $1 ORDER BY id",
+            "SELECT bom_ref, group_name, name, version, purl, raw_json FROM bdu_sbom_components WHERE document_id = $1 ORDER BY id",
         )
         .bind(document_id)
         .fetch_all(&self.pool)

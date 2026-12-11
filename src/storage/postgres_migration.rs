@@ -41,9 +41,9 @@ pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
         )
         .bind(row.try_get::<String, _>("id_bdu")?)
         .bind(name)
-        .bind(row.try_get::<Option<String>, _>("from")?)
-        .bind(row.try_get::<Option<String>, _>("to")?)
-        .bind(row.try_get::<Option<String>, _>("only")?)
+        .bind(normalize_bound(row.try_get::<Option<String>, _>("from")?))
+        .bind(normalize_bound(row.try_get::<Option<String>, _>("to")?))
+        .bind(normalize_bound(row.try_get::<Option<String>, _>("only")?))
         .bind(row.try_get::<Option<bool>, _>("inclusive")?.unwrap_or(false))
         .bind(row.try_get::<Option<i32>, _>("from_major")?.unwrap_or_default())
         .bind(row.try_get::<Option<i32>, _>("from_minor")?.unwrap_or_default())
@@ -123,7 +123,7 @@ pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
                 "raw": raw_value,
             }))?;
             sqlx::query(
-                "INSERT INTO sbom_components (document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (document_id, name, version, purl) DO UPDATE SET bom_ref = COALESCE(EXCLUDED.bom_ref, sbom_components.bom_ref), group_name = COALESCE(EXCLUDED.group_name, sbom_components.group_name), raw_json = EXCLUDED.raw_json",
+                "INSERT INTO bdu_sbom_components (document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (document_id, name, version, purl) DO UPDATE SET bom_ref = COALESCE(EXCLUDED.bom_ref, bdu_sbom_components.bom_ref), group_name = COALESCE(EXCLUDED.group_name, bdu_sbom_components.group_name), raw_json = EXCLUDED.raw_json",
             )
             .bind(document_id)
             .bind(bom_ref)
@@ -149,4 +149,8 @@ fn version_part(version: Option<&str>, index: usize) -> i32 {
         .and_then(|value| value.split(['.', '-', '+']).nth(index))
         .and_then(|value| value.parse::<i32>().ok())
         .unwrap_or_default()
+}
+
+fn normalize_bound(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
 }
