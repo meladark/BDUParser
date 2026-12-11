@@ -30,6 +30,8 @@ jobs:
           done
           docker compose -f "docker-compose.yml" logs postgresql
           exit 1
+      - name: Prepare report directory
+        run: mkdir -p dist
       - name: Build
         run: cargo build --verbose
       - name: Run Load
