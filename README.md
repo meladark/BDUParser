@@ -24,7 +24,7 @@
   - [x] "id": "BDU:2023-03014";
   - [x] "id": "BDU:2023-03030";
   - [x] "id": "BDU:2023-03061";
-- [x] Для работы с разными форматами [Sbom] использовать cyclonedx-cli;
+- [x] Для работы с CycloneDX XML/JSON использовать встроенный конвертор;
 - [ ] Добавить возможность хранить хэш выгруженного [Sbom] в случае анализа того же самого, просто выбирать из бд этот же хэш;
 - [ ] Защита от SQL Injection.
 
@@ -81,6 +81,36 @@
 ```bash
 cargo build
 ```
+
+## CLI
+
+Сборка и справка:
+
+```bash
+cargo build --release --bin bdu
+./target/release/bdu --help
+```
+
+CLI поддерживает CycloneDX XML и JSON версий 1.0–1.7:
+
+```bash
+bdu convert --input bom.xml --output bom.json --output-version 1.7
+bdu scan bom.json
+bdu scan bom.json --database postgresql://bdu:bdu@localhost:5433/bdu --json
+bdu update
+bdu report bom.json --output-prefix report
+```
+
+По умолчанию используется локальная SQLite-база `bdu.sqlite`. Путь можно
+передать через `--database`; PostgreSQL выбирается URL с префиксом
+`postgres://` или `postgresql://`. При первом подключении к старой PostgreSQL
+схеме данные из таблиц `BDU`, `components`, `SBOM_raw`, `sbom_components`,
+`platform` и `BDU_platform` переносятся в новую схему, а старые таблицы
+сохраняются.
+
+Конвертор работает внутри библиотеки и не требует установленного
+`cyclonedx-cli`. Исходные SBOM-файлы не изменяются; для кэширования используется
+Streebog-256.
 
 Сборка `cdylib` для подключения из Go вынесена в отдельный crate, поэтому обычная Rust-сборка не меняется:
 
@@ -167,6 +197,14 @@ dist/ffi/linux-amd64/libbdu_parser_ffi.so
 FFI API возвращает JSON-строку, которую нужно освободить через `bdu_parser_free_string`.
 Сигнатуры вынесены в `ffi/bdu_parser_ffi.h`.
 Для логов можно зарегистрировать callback через `bdu_parser_set_log_callback`; в callback будет приходить готовая строка лога.
+
+Для SQLite и универсального database URL доступны дополнительные C-функции:
+
+```c
+char *bdu_parser_update_database(const char *database_url);
+char *bdu_parser_find_json_database(const char *database_url, const char *sbom_path, bool full);
+char *bdu_parser_generate_reports_database(const char *database_url, const char *sbom_path, const char *report_name, bool full);
+```
 
 Минимальный пример использования из Go через `cgo`:
 
