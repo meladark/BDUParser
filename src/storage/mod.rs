@@ -1,0 +1,78 @@
+mod sqlite;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use streebog::{Digest, Streebog256};
+use thiserror::Error;
+
+use crate::cyclonedx::{BomComponent, ParsedBom, SpecVersion};
+
+pub use sqlite::SqliteStorage;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DatabaseConfig {
+    Sqlite { path: PathBuf },
+    Postgres { url: String },
+}
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("storage backend is not implemented: {0}")]
+    UnsupportedBackend(String),
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("migration error: {0}")]
+    Migration(#[from] sqlx::migrate::MigrateError),
+    #[error("serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+    #[error("invalid stored CycloneDX version: {0}")]
+    InvalidSpecVersion(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredSbom {
+    pub id: i64,
+    pub hash: String,
+    pub spec_version: SpecVersion,
+    pub components: Vec<BomComponent>,
+    pub cached: bool,
+}
+
+#[derive(Clone)]
+pub enum Storage {
+    Sqlite(SqliteStorage),
+}
+
+impl Storage {
+    pub async fn open(config: DatabaseConfig) -> Result<Self, StorageError> {
+        match config {
+            DatabaseConfig::Sqlite { path } => Ok(Self::Sqlite(SqliteStorage::open(path).await?)),
+            DatabaseConfig::Postgres { .. } => Err(StorageError::UnsupportedBackend(
+                "PostgreSQL is added in the next storage backend task".to_string(),
+            )),
+        }
+    }
+
+    pub async fn save_sbom(
+        &self,
+        source_bytes: &[u8],
+        parsed: &ParsedBom,
+    ) -> Result<StoredSbom, StorageError> {
+        match self {
+            Self::Sqlite(storage) => storage.save_sbom(source_bytes, parsed).await,
+        }
+    }
+
+    pub async fn sbom_document_count(&self) -> Result<i64, StorageError> {
+        match self {
+            Self::Sqlite(storage) => storage.sbom_document_count().await,
+        }
+    }
+}
+
+pub(crate) fn streebog256_hex(input: &[u8]) -> String {
+    let mut hasher = Streebog256::new();
+    hasher.update(input);
+    hex::encode(hasher.finalize())
+}

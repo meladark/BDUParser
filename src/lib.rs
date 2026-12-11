@@ -17,6 +17,7 @@ use typst::{
 };
 pub mod bd;
 pub mod cyclonedx;
+pub mod storage;
 mod bdu;
 mod sbom5;
 
