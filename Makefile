@@ -1,4 +1,4 @@
-.PHONY: build build_env test clean all \
+.PHONY: build build_env cli-build cli-test test clean all \
 	ffi-build ffi-build-macos-arm64 ffi-build-linux-amd64 ffi-build-all \
 	ffi-go-test ffi-test ffi-tools ffi-package \
 	docker-test-image docker-test docker-test-typst docker-test-ffi-typst help
@@ -128,6 +128,8 @@ all: build test
 help:
 	@printf "%s\n" \
 		"build                 Build the main Rust crate" \
+		"cli-build             Build the bdu CLI" \
+		"cli-test              Run CLI smoke tests" \
 		"test                  Run Rust tests" \
 		"ffi-build             Build FFI cdylib for native macOS arm64" \
 		"ffi-build-macos-arm64 Build FFI cdylib for macOS arm64" \
@@ -141,3 +143,9 @@ help:
 		"docker-test           Run Rust tests inside the Debian test image" \
 		"docker-test-typst     Run only test_typst inside the Debian test image" \
 		"docker-test-ffi-typst Run Go FFI report-generation test inside the Debian test image"
+
+cli-build:
+	cargo build --release --bin bdu
+
+cli-test:
+	cargo test --test cli

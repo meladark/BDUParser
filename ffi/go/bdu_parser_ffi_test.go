@@ -14,7 +14,8 @@ type ffiResponse[T any] struct {
 }
 
 type updateResponse struct {
-	Updated bool `json:"updated"`
+	Updated    bool `json:"updated"`
+	NewRecords *int `json:"new_records"`
 }
 
 type generateReportsResponse struct {
@@ -36,6 +37,44 @@ func TestVersionReturnsString(t *testing.T) {
 	version := Version()
 	if version == "" {
 		t.Fatal("expected non-empty version string")
+	}
+}
+
+func TestFindJSONWithSQLiteDatabase(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "bdu.sqlite")
+	sbomPath := filepath.Join(t.TempDir(), "bom.json")
+	if err := os.WriteFile(sbomPath, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"name":"openssl"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := FindJSONDatabase(databasePath, sbomPath, false)
+	var response ffiResponse[[]map[string]any]
+	if err := json.Unmarshal([]byte(raw), &response); err != nil {
+		t.Fatalf("expected valid JSON response, got %q: %v", raw, err)
+	}
+	if !response.OK {
+		t.Fatalf("expected SQLite scan success, got: %s", raw)
+	}
+}
+
+func TestGenerateReportsWithSQLiteDatabase(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "bdu.sqlite")
+	sbomPath := filepath.Join(t.TempDir(), "bom.json")
+	reportBasePath := filepath.Join(t.TempDir(), "report")
+	if err := os.WriteFile(sbomPath, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"name":"openssl"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := GenerateReportsDatabase(databasePath, sbomPath, reportBasePath, false)
+	var response ffiResponse[generateReportsResponse]
+	if err := json.Unmarshal([]byte(raw), &response); err != nil {
+		t.Fatalf("expected valid JSON response, got %q: %v", raw, err)
+	}
+	if !response.OK {
+		t.Fatalf("expected SQLite report success, got: %s", raw)
+	}
+	if response.Data == nil || response.Data.Generated {
+		t.Fatalf("expected no report when SQLite BDU is empty, got: %s", raw)
 	}
 }
 
@@ -90,6 +129,9 @@ func TestGenerateReportsViaFFI(t *testing.T) {
 	}
 	if updateResult.Data == nil || !updateResult.Data.Updated {
 		t.Fatalf("expected updated=true in response, got: %s", updateRaw)
+	}
+	if updateResult.Data.NewRecords == nil {
+		t.Fatalf("expected new_records in response, got: %s", updateRaw)
 	}
 
 	reportsRaw := GenerateReports(databaseURL, sbomPath, reportBasePath, true)

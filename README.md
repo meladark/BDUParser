@@ -24,7 +24,7 @@
   - [x] "id": "BDU:2023-03014";
   - [x] "id": "BDU:2023-03030";
   - [x] "id": "BDU:2023-03061";
-- [x] Для работы с разными форматами [Sbom] использовать cyclonedx-cli;
+- [x] Для работы с CycloneDX XML/JSON использовать встроенный конвертор;
 - [ ] Добавить возможность хранить хэш выгруженного [Sbom] в случае анализа того же самого, просто выбирать из бд этот же хэш;
 - [ ] Защита от SQL Injection.
 
@@ -81,6 +81,53 @@
 ```bash
 cargo build
 ```
+
+## CLI
+
+Сборка и справка:
+
+```bash
+cargo build --release --bin bdu
+./target/release/bdu --help
+```
+
+CLI поддерживает CycloneDX XML и JSON версий 1.0–1.7:
+
+```bash
+bdu convert --input bom.xml --output bom.json --output-version 1.7
+bdu scan bom.json
+bdu scan bom.json --database postgresql://bdu:bdu@localhost:5433/bdu --output-mode json
+bdu scan bom.json --json  # compatibility alias for --output-mode json
+bdu update --output-mode json
+bdu report bom.json --output-prefix report --output-mode json
+```
+
+`scan`, `update` и `report` по умолчанию печатают человекочитаемую сводку.
+Флаг `--output-mode json` возвращает единый объект с полями `command`, `status`,
+`summary`, `data` и `warnings`. В `scan.summary` доступны число находок,
+затронутых компонентов и распределение по severity; `update.data` содержит
+счётчики новых, обновлённых и неизменившихся записей; `report.data` содержит
+список созданных PDF, XLSX и HTML-файлов.
+
+`convert` сохраняет CycloneDX-документ в `stdout` или в `--output` и пишет
+статус в `stderr`. Для JSON-статуса используется `--output-mode json`; `--quiet`
+подавляет успешный статус и warnings, оставляя ошибки видимыми. Это позволяет
+без служебного текста передавать BOM в следующий процесс:
+
+```bash
+bdu convert --input bom.xml --output-format json --output-mode json > bom.json
+```
+
+По умолчанию используется локальная SQLite-база `bdu.sqlite`. Путь можно
+передать через `--database`; PostgreSQL выбирается URL с префиксом
+`postgres://` или `postgresql://`. При первом подключении к старой PostgreSQL
+схеме данные из таблиц `BDU`, `components`, `SBOM_raw`, `sbom_components`,
+`platform` и `BDU_platform` переносятся в новую схему, а старые таблицы
+сохраняются.
+
+Конвертор работает внутри библиотеки и не требует установленного
+`cyclonedx-cli`. Исходные SBOM-файлы не изменяются; для кэширования используется
+Streebog-256.
 
 Сборка `cdylib` для подключения из Go вынесена в отдельный crate, поэтому обычная Rust-сборка не меняется:
 
@@ -167,6 +214,14 @@ dist/ffi/linux-amd64/libbdu_parser_ffi.so
 FFI API возвращает JSON-строку, которую нужно освободить через `bdu_parser_free_string`.
 Сигнатуры вынесены в `ffi/bdu_parser_ffi.h`.
 Для логов можно зарегистрировать callback через `bdu_parser_set_log_callback`; в callback будет приходить готовая строка лога.
+
+Для SQLite и универсального database URL доступны дополнительные C-функции:
+
+```c
+char *bdu_parser_update_database(const char *database_url);
+char *bdu_parser_find_json_database(const char *database_url, const char *sbom_path, bool full);
+char *bdu_parser_generate_reports_database(const char *database_url, const char *sbom_path, const char *report_name, bool full);
+```
 
 Минимальный пример использования из Go через `cgo`:
 
