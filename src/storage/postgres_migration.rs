@@ -114,6 +114,14 @@ pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
                 .get("purl")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let normalized_raw_json = serde_json::to_string(&serde_json::json!({
+                "bom-ref": bom_ref.clone(),
+                "group": group.clone(),
+                "name": name.clone(),
+                "version": version.clone(),
+                "purl": purl.clone(),
+                "raw": raw_value,
+            }))?;
             sqlx::query(
                 "INSERT INTO sbom_components (document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (document_id, name, version, purl) DO UPDATE SET bom_ref = COALESCE(EXCLUDED.bom_ref, sbom_components.bom_ref), group_name = COALESCE(EXCLUDED.group_name, sbom_components.group_name), raw_json = EXCLUDED.raw_json",
             )
@@ -123,7 +131,7 @@ pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
             .bind(name)
             .bind(&version)
             .bind(purl)
-            .bind(raw_json)
+            .bind(normalized_raw_json)
             .bind(version_part(version.as_deref(), 0))
             .bind(version_part(version.as_deref(), 1))
             .bind(version_part(version.as_deref(), 2))
