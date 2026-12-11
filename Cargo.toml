@@ -3,6 +3,10 @@ name = "bdu_parser"
 version = "1.1.0"
 edition = "2024"
 
+[[bin]]
+name = "bdu"
+path = "src/bin/bdu.rs"
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]

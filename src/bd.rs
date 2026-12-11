@@ -106,7 +106,11 @@ impl BD {
         if let Some(path) = database_url.strip_prefix("sqlite://") {
             return Self::sqlite(path).await;
         }
-        Self::new(&database_url.to_string()).await
+        if database_url.starts_with("postgres://") || database_url.starts_with("postgresql://") {
+            Self::new(&database_url.to_string()).await
+        } else {
+            Self::sqlite(database_url).await
+        }
     }
 
     fn postgres_client(&self) -> Result<&tokio_postgres::Client, String> {

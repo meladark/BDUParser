@@ -168,7 +168,7 @@ fn collect_loss_warnings(parsed: &ParsedBom) -> Vec<ConversionWarning> {
             for key in object.keys() {
                 if !matches!(
                     key.as_str(),
-                    "bom-ref" | "group" | "name" | "version" | "purl"
+                    "bom-ref" | "group" | "name" | "type" | "version" | "purl"
                 ) {
                     warnings.push(ConversionWarning::at(
                         format!("components[{}].{}", component.name, key),
