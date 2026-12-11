@@ -89,7 +89,7 @@ impl SqliteStorage {
             .bind(&component.name)
             .bind(&component.version)
             .bind(&component.purl)
-            .bind(serde_json::to_string(&component.raw)?)
+            .bind(serde_json::to_string(component)?)
             .bind(version_part(component.version.as_deref(), 0))
             .bind(version_part(component.version.as_deref(), 1))
             .bind(version_part(component.version.as_deref(), 2))
@@ -116,14 +116,24 @@ impl SqliteStorage {
 
     pub(crate) async fn upsert_bdu(&self, records: &[BduComponent]) -> Result<usize, StorageError> {
         let mut transaction = self.pool.begin().await?;
+        let mut new_records = 0;
         for record in records {
-            sqlx::query(
-                "INSERT INTO bdu_vulnerabilities (id, raw_json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET raw_json = excluded.raw_json",
+            let inserted = sqlx::query(
+                "INSERT INTO bdu_vulnerabilities (id, raw_json) VALUES (?, ?) ON CONFLICT(id) DO NOTHING",
             )
             .bind(&record.id)
             .bind(serde_json::to_string(record)?)
             .execute(&mut *transaction)
             .await?;
+            if inserted.rows_affected() > 0 {
+                new_records += 1;
+            } else {
+                sqlx::query("UPDATE bdu_vulnerabilities SET raw_json = ? WHERE id = ?")
+                    .bind(serde_json::to_string(record)?)
+                    .bind(&record.id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
             sqlx::query("DELETE FROM bdu_version_ranges WHERE bdu_id = ?")
                 .bind(&record.id)
                 .execute(&mut *transaction)
@@ -152,7 +162,7 @@ impl SqliteStorage {
             }
         }
         transaction.commit().await?;
-        Ok(records.len())
+        Ok(new_records)
     }
 
     pub(crate) async fn find_bugs(
@@ -163,7 +173,7 @@ impl SqliteStorage {
         let query = if full {
             "SELECT sc.raw_json, bv.raw_json FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = ? ORDER BY sc.name, sc.version"
         } else {
-            "SELECT sc.raw_json, bv.raw_json FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = ? AND (sc.version = vr.only_version OR ((sc.major > vr.from_major OR (sc.major = vr.from_major AND sc.minor > vr.from_minor) OR (sc.major = vr.from_major AND sc.minor = vr.from_minor AND sc.patch >= vr.from_patch)) AND ((vr.inclusive = 1 AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch <= vr.to_patch))) OR (vr.inclusive = 0 AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch < vr.to_patch)))))) ORDER BY sc.name, sc.version"
+            "SELECT sc.raw_json, bv.raw_json FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = ? AND (sc.version = vr.only_version OR (vr.only_version IS NULL AND (vr.from_version IS NULL OR sc.major > vr.from_major OR (sc.major = vr.from_major AND sc.minor > vr.from_minor) OR (sc.major = vr.from_major AND sc.minor = vr.from_minor AND sc.patch >= vr.from_patch)) AND (vr.to_version IS NULL OR (vr.inclusive = 1 AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch <= vr.to_patch))) OR (vr.inclusive = 0 AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch < vr.to_patch)))))) ORDER BY sc.name, sc.version"
         };
         let rows = sqlx::query_as::<_, (String, String)>(query)
             .bind(document_id)
@@ -235,4 +245,99 @@ fn version_part(version: Option<&str>, index: usize) -> i64 {
         .and_then(|value| value.split(['.', '-', '+']).nth(index))
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashSet, path::PathBuf};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        bdu::{Component as BduComponent, Version},
+        cyclonedx::{BomComponent, BomFormat, ParsedBom, SpecVersion},
+    };
+
+    fn bdu_record(id: &str, name: &str, versions: Vec<Version>) -> BduComponent {
+        BduComponent {
+            id: id.to_string(),
+            name: Some(vec![name.to_string()]),
+            versions,
+            ..Default::default()
+        }
+    }
+
+    fn sbom() -> ParsedBom {
+        ParsedBom {
+            format: BomFormat::Json,
+            spec_version: SpecVersion::V1_7,
+            components: vec![("openssl", "1.0.0"), ("zlib", "3.0.0"), ("curl", "1.0.0")]
+                .into_iter()
+                .map(|(name, version)| BomComponent {
+                    bom_ref: None,
+                    group: None,
+                    name: name.to_string(),
+                    version: Some(version.to_string()),
+                    purl: None,
+                    raw: json!({"name": name, "version": version}),
+                })
+                .collect(),
+            document: json!({"bomFormat": "CycloneDX", "specVersion": "1.7"}),
+        }
+    }
+
+    #[tokio::test]
+    async fn matches_unconditional_and_open_ended_ranges_and_counts_inserts() {
+        let path = PathBuf::from(format!(
+            "{}/bdu-storage-ranges-{}.sqlite",
+            std::env::temp_dir().display(),
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let storage = SqliteStorage::open(path.clone()).await.unwrap();
+        let records = vec![
+            bdu_record("BDU:openssl", "openssl", Vec::new()),
+            bdu_record(
+                "BDU:zlib",
+                "zlib",
+                vec![Version {
+                    from: Some("2.0".to_string()),
+                    to: None,
+                    only: None,
+                    inclusive: false,
+                    name: "zlib".to_string(),
+                }],
+            ),
+            bdu_record(
+                "BDU:curl",
+                "curl",
+                vec![Version {
+                    from: None,
+                    to: Some("2.0".to_string()),
+                    only: None,
+                    inclusive: true,
+                    name: "curl".to_string(),
+                }],
+            ),
+        ];
+
+        assert_eq!(storage.upsert_bdu(&records).await.unwrap(), 3);
+        assert_eq!(storage.upsert_bdu(&records).await.unwrap(), 0);
+        let saved = storage.save_sbom(b"range-sbom", &sbom()).await.unwrap();
+        let bugs = storage.find_bugs(saved.id, false).await.unwrap();
+        let ids: HashSet<_> = bugs.into_iter().map(|bug| bug.vuln.id).collect();
+
+        assert_eq!(
+            ids,
+            HashSet::from([
+                "BDU:openssl".to_string(),
+                "BDU:zlib".to_string(),
+                "BDU:curl".to_string(),
+            ])
+        );
+
+        drop(storage);
+        let _ = std::fs::remove_file(path);
+    }
 }

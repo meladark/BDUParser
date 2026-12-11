@@ -61,9 +61,14 @@ impl PostgresStorage {
         )
         .fetch_all(&pool)
         .await?;
-        let kind = classify_postgres_schema(tables.iter().map(String::as_str));
+        let has_legacy_tables = tables.iter().any(|table| {
+            matches!(
+                table.as_str(),
+                "BDU" | "components" | "SBOM_raw" | "sbom_components"
+            )
+        });
         MIGRATOR.run(&pool).await?;
-        if kind == PostgresSchemaKind::Legacy {
+        if has_legacy_tables {
             super::postgres_migration::migrate_legacy(&pool).await?;
         }
         Ok(Self { pool })
@@ -117,7 +122,7 @@ impl PostgresStorage {
             .bind(&component.name)
             .bind(&component.version)
             .bind(&component.purl)
-            .bind(serde_json::to_string(&component.raw)?)
+            .bind(serde_json::to_string(component)?)
             .bind(version_part(component.version.as_deref(), 0))
             .bind(version_part(component.version.as_deref(), 1))
             .bind(version_part(component.version.as_deref(), 2))
@@ -142,14 +147,24 @@ impl PostgresStorage {
 
     pub(crate) async fn upsert_bdu(&self, records: &[BduComponent]) -> Result<usize, StorageError> {
         let mut transaction = self.pool.begin().await?;
+        let mut new_records = 0;
         for record in records {
-            sqlx::query(
-                "INSERT INTO bdu_vulnerabilities (id, raw_json) VALUES ($1, $2) ON CONFLICT(id) DO UPDATE SET raw_json = EXCLUDED.raw_json",
+            let inserted = sqlx::query(
+                "INSERT INTO bdu_vulnerabilities (id, raw_json) VALUES ($1, $2) ON CONFLICT(id) DO NOTHING",
             )
             .bind(&record.id)
             .bind(serde_json::to_string(record)?)
             .execute(&mut *transaction)
             .await?;
+            if inserted.rows_affected() > 0 {
+                new_records += 1;
+            } else {
+                sqlx::query("UPDATE bdu_vulnerabilities SET raw_json = $1 WHERE id = $2")
+                    .bind(serde_json::to_string(record)?)
+                    .bind(&record.id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
             sqlx::query("DELETE FROM bdu_version_ranges WHERE bdu_id = $1")
                 .bind(&record.id)
                 .execute(&mut *transaction)
@@ -177,7 +192,7 @@ impl PostgresStorage {
             }
         }
         transaction.commit().await?;
-        Ok(records.len())
+        Ok(new_records)
     }
 
     pub(crate) async fn find_bugs(
@@ -188,7 +203,7 @@ impl PostgresStorage {
         let query = if full {
             "SELECT sc.raw_json, bv.raw_json FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 ORDER BY sc.name, sc.version"
         } else {
-            "SELECT sc.raw_json, bv.raw_json FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 AND (sc.version = vr.only_version OR ((sc.major > vr.from_major OR (sc.major = vr.from_major AND sc.minor > vr.from_minor) OR (sc.major = vr.from_major AND sc.minor = vr.from_minor AND sc.patch >= vr.from_patch)) AND ((vr.inclusive = TRUE AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch <= vr.to_patch))) OR (vr.inclusive = FALSE AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch < vr.to_patch)))))) ORDER BY sc.name, sc.version"
+            "SELECT sc.raw_json, bv.raw_json FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON sc.name = vr.name INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 AND (sc.version = vr.only_version OR (vr.only_version IS NULL AND (vr.from_version IS NULL OR sc.major > vr.from_major OR (sc.major = vr.from_major AND sc.minor > vr.from_minor) OR (sc.major = vr.from_major AND sc.minor = vr.from_minor AND sc.patch >= vr.from_patch)) AND (vr.to_version IS NULL OR (vr.inclusive = TRUE AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch <= vr.to_patch))) OR (vr.inclusive = FALSE AND (sc.major < vr.to_major OR (sc.major = vr.to_major AND sc.minor < vr.to_minor) OR (sc.major = vr.to_major AND sc.minor = vr.to_minor AND sc.patch < vr.to_patch)))))) ORDER BY sc.name, sc.version"
         };
         let rows = sqlx::query_as::<_, (String, String)>(query)
             .bind(document_id)

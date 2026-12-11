@@ -61,6 +61,10 @@ pub fn parse_modern(
         Err(error) => return Err(ConversionError::InvalidDocument(error)),
     }
 
+    if format == BomFormat::Xml {
+        return super::xml::parse_xml(input, version);
+    }
+
     let document = match raw_document {
         Value::Null => build_document_from_components(&components, version),
         document => document,

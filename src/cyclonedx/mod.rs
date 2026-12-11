@@ -25,7 +25,7 @@ pub fn parse_bytes(input: &[u8], format: Option<BomFormat>) -> Result<ParsedBom,
 
     match (format, version) {
         (
-            BomFormat::Json,
+            format @ (BomFormat::Json | BomFormat::Xml),
             version @ (SpecVersion::V1_3
             | SpecVersion::V1_4
             | SpecVersion::V1_5
@@ -50,7 +50,7 @@ pub fn convert_bytes(
 ) -> Result<ConversionResult, ConversionError> {
     let parsed = parse_bytes(input, input_format)?;
     let target_version = output_version.unwrap_or(parsed.spec_version);
-    let warnings = collect_loss_warnings(&parsed);
+    let warnings = collect_loss_warnings(&parsed, target_version);
     let output = match output_format {
         BomFormat::Json => {
             serde_json::to_vec_pretty(&minimal_document(&parsed.components, target_version))?
@@ -152,8 +152,21 @@ fn escape_xml(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn collect_loss_warnings(parsed: &ParsedBom) -> Vec<ConversionWarning> {
+fn collect_loss_warnings(
+    parsed: &ParsedBom,
+    target_version: SpecVersion,
+) -> Vec<ConversionWarning> {
     let mut warnings = Vec::new();
+    if target_version < SpecVersion::V1_5
+        && parsed
+            .components
+            .iter()
+            .any(|component| component.bom_ref.is_some())
+    {
+        warnings.push(ConversionWarning::new(
+            "bom-ref is omitted because it is unavailable in the selected target version",
+        ));
+    }
     if let Some(object) = parsed.document.as_object() {
         for key in object.keys() {
             if !matches!(

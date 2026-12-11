@@ -1,3 +1,4 @@
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 
 use super::{StorageError, streebog256_hex};
@@ -100,12 +101,28 @@ pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
             let raw_json: String = component
                 .try_get::<Option<String>, _>(2)?
                 .unwrap_or_else(|| "{}".to_string());
+            let raw_value = serde_json::from_str::<Value>(&raw_json).unwrap_or(Value::Null);
+            let bom_ref = raw_value
+                .get("bom-ref")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let group = raw_value
+                .get("group")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let purl = raw_value
+                .get("purl")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             sqlx::query(
-                "INSERT INTO sbom_components (document_id, name, version, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+                "INSERT INTO sbom_components (document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (document_id, name, version, purl) DO UPDATE SET bom_ref = COALESCE(EXCLUDED.bom_ref, sbom_components.bom_ref), group_name = COALESCE(EXCLUDED.group_name, sbom_components.group_name), raw_json = EXCLUDED.raw_json",
             )
             .bind(document_id)
+            .bind(bom_ref)
+            .bind(group)
             .bind(name)
             .bind(&version)
+            .bind(purl)
             .bind(raw_json)
             .bind(version_part(version.as_deref(), 0))
             .bind(version_part(version.as_deref(), 1))
