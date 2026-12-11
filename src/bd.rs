@@ -17,7 +17,6 @@ use regex::Regex;
 use serde_derive::Serialize;
 use serde_json::json;
 use tempdir::TempDir;
-use tokio_postgres::NoTls;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Bugs {
@@ -43,51 +42,21 @@ impl BD {
     ///
     /// Пример для урла - *postgresql://bdu:bdu@localhost:5433/bdu*
     pub async fn new(postgres_url: &String) -> Result<Self, String> {
-        info!("Opening PostgreSQL connection");
-        match tokio_postgres::connect(&postgres_url, NoTls).await {
-            Ok((_client, _connection)) => {
-                tokio::spawn(async move {
-                    if let Err(e) = _connection.await {
-                        error!("PostgreSQL connection task failed: {}", e);
-                    }
-                });
-                Ok(Self {
-                    client: Some(_client),
-                    storage: None,
-                })
-            }
-            Err(err) => {
-                error!("Failed to open PostgreSQL connection: {}", err);
-                Err(format!("Error connect: {}", err))
-            }
-        }
+        info!("Opening PostgreSQL storage backend");
+        let storage = Storage::open(DatabaseConfig::Postgres {
+            url: postgres_url.to_string(),
+        })
+        .await
+        .map_err(|error| format!("Error connect: {}", error))?;
+        Ok(Self {
+            client: None,
+            storage: Some(storage),
+        })
     }
     /// Создание нового default подключения.
     /// Стандартное подключение - *postgresql://bdu:bdu@localhost:5433/bdu*
     pub async fn default() -> Result<Self, String> {
-        info!("Opening default PostgreSQL connection");
-        match tokio_postgres::connect(
-            &"postgresql://bdu:bdu@localhost:5433/bdu".to_string(),
-            NoTls,
-        )
-        .await
-        {
-            Ok((_client, _connection)) => {
-                tokio::spawn(async move {
-                    if let Err(e) = _connection.await {
-                        error!("Default PostgreSQL connection task failed: {}", e);
-                    }
-                });
-                Ok(Self {
-                    client: Some(_client),
-                    storage: None,
-                })
-            }
-            Err(err) => {
-                error!("Failed to open default PostgreSQL connection: {}", err);
-                Err(format!("Error connect: {}", err))
-            }
-        }
+        Self::new(&"postgresql://bdu:bdu@localhost:5433/bdu".to_string()).await
     }
 
     pub async fn sqlite(path: impl AsRef<Path>) -> Result<Self, String> {
