@@ -3,6 +3,50 @@ use sqlx::{PgPool, Row};
 
 use super::{StorageError, streebog256_hex};
 
+pub(crate) async fn migrate_intermediate(pool: &PgPool) -> Result<(), StorageError> {
+    let mut transaction = pool.begin().await?;
+    let rows = sqlx::query(
+        "SELECT document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch FROM public.sbom_components",
+    )
+    .fetch_all(&mut *transaction)
+    .await?;
+    for row in rows {
+        let document_id: i64 = row.try_get("document_id")?;
+        let name: String = row.try_get("name")?;
+        let version: Option<String> = row.try_get("version")?;
+        let raw_json: String = row.try_get("raw_json")?;
+        let raw_value = serde_json::from_str::<Value>(&raw_json).unwrap_or(Value::Null);
+        let bom_ref: Option<String> = row.try_get("bom_ref")?;
+        let group: Option<String> = row.try_get("group_name")?;
+        let purl: Option<String> = row.try_get("purl")?;
+        let normalized_raw_json = serde_json::to_string(&serde_json::json!({
+            "bom-ref": bom_ref.clone(),
+            "group": group.clone(),
+            "name": name.clone(),
+            "version": version.clone(),
+            "purl": purl.clone(),
+            "raw": raw_value,
+        }))?;
+        sqlx::query(
+            "INSERT INTO bdu_sbom_components (document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (document_id, name, version, purl) DO NOTHING",
+        )
+        .bind(document_id)
+        .bind(bom_ref)
+        .bind(group)
+        .bind(name)
+        .bind(&version)
+        .bind(purl)
+        .bind(normalized_raw_json)
+        .bind(row.try_get::<Option<i32>, _>("major")?.unwrap_or_default())
+        .bind(row.try_get::<Option<i32>, _>("minor")?.unwrap_or_default())
+        .bind(row.try_get::<Option<i32>, _>("patch")?.unwrap_or_default())
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(())
+}
+
 pub(crate) async fn migrate_legacy(pool: &PgPool) -> Result<(), StorageError> {
     let mut transaction = pool.begin().await?;
 

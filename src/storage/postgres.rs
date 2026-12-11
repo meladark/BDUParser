@@ -1,4 +1,4 @@
-use sqlx::{FromRow, PgPool, postgres::PgPoolOptions};
+use sqlx::{FromRow, PgPool, Row, postgres::PgPoolOptions};
 
 use crate::{
     bdu::Component as BduComponent,
@@ -61,13 +61,27 @@ impl PostgresStorage {
         )
         .fetch_all(&pool)
         .await?;
-        let has_legacy_tables = tables.iter().any(|table| {
-            matches!(
-                table.as_str(),
-                "BDU" | "components" | "SBOM_raw" | "sbom_components"
-            )
+        let columns = sqlx::query(
+            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        let has_intermediate_components = columns.iter().any(|row| {
+            row.try_get::<String, _>("table_name").ok().as_deref() == Some("sbom_components")
+                && row.try_get::<String, _>("column_name").ok().as_deref() == Some("document_id")
         });
+        let has_legacy_components = columns.iter().any(|row| {
+            row.try_get::<String, _>("table_name").ok().as_deref() == Some("sbom_components")
+                && row.try_get::<String, _>("column_name").ok().as_deref() == Some("SBOM_raw")
+        });
+        let has_legacy_tables = tables
+            .iter()
+            .any(|table| matches!(table.as_str(), "BDU" | "components" | "SBOM_raw"))
+            || has_legacy_components;
         MIGRATOR.run(&pool).await?;
+        if has_intermediate_components {
+            super::postgres_migration::migrate_intermediate(&pool).await?;
+        }
         if has_legacy_tables {
             super::postgres_migration::migrate_legacy(&pool).await?;
         }
