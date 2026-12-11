@@ -4,6 +4,10 @@ use bdu_parser::cyclonedx::{BomComponent, BomFormat, ParsedBom, SpecVersion};
 use bdu_parser::storage::{DatabaseConfig, Storage};
 use serde_json::json;
 
+fn storage_path(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("bdu-storage-{label}-{}.sqlite", std::process::id()))
+}
+
 fn sample_bom() -> ParsedBom {
     ParsedBom {
         format: BomFormat::Json,
@@ -22,10 +26,7 @@ fn sample_bom() -> ParsedBom {
 
 #[tokio::test]
 async fn sqlite_stores_and_reuses_sbom_by_streebog_hash() {
-    let path = PathBuf::from(format!(
-        "{}/bdu-storage-test.sqlite",
-        std::env::temp_dir().display()
-    ));
+    let path = storage_path("cache");
     let _ = std::fs::remove_file(&path);
     let storage = Storage::open(DatabaseConfig::Sqlite { path: path.clone() })
         .await
@@ -52,11 +53,28 @@ async fn sqlite_stores_and_reuses_sbom_by_streebog_hash() {
 }
 
 #[tokio::test]
+async fn sqlite_distinguishes_different_source_bytes_with_the_same_bom() {
+    let path = storage_path("hash");
+    let _ = std::fs::remove_file(&path);
+    let storage = Storage::open(DatabaseConfig::Sqlite { path: path.clone() })
+        .await
+        .unwrap();
+
+    let first = storage.save_sbom(b"source-a", &sample_bom()).await.unwrap();
+    let second = storage.save_sbom(b"source-b", &sample_bom()).await.unwrap();
+
+    assert!(!first.cached);
+    assert!(!second.cached);
+    assert_ne!(first.hash, second.hash);
+    assert_eq!(storage.sbom_document_count().await.unwrap(), 2);
+
+    drop(storage);
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
 async fn sqlite_rolls_back_document_when_component_insert_fails() {
-    let path = PathBuf::from(format!(
-        "{}/bdu-storage-rollback-test.sqlite",
-        std::env::temp_dir().display()
-    ));
+    let path = storage_path("rollback");
     let _ = std::fs::remove_file(&path);
     let storage = Storage::open(DatabaseConfig::Sqlite { path: path.clone() })
         .await

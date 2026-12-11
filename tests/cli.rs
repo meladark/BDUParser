@@ -70,3 +70,51 @@ fn scan_command_uses_sqlite_by_default_when_database_is_explicit() {
     let _ = std::fs::remove_file(database);
     let _ = std::fs::remove_file(sbom);
 }
+
+#[test]
+fn convert_command_detects_output_format_from_json_extension() {
+    let input = std::env::temp_dir().join(format!("bdu-cli-input-{}.json", std::process::id()));
+    let output = std::env::temp_dir().join(format!("bdu-cli-output-{}.json", std::process::id()));
+    std::fs::write(
+        &input,
+        br#"{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"name":"openssl"}]}"#,
+    )
+    .unwrap();
+
+    let result = bdu_command()
+        .args([
+            "convert",
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(result.status.success());
+    let converted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+    assert_eq!(converted["specVersion"], "1.7");
+    assert_eq!(converted["components"][0]["name"], "openssl");
+
+    let _ = std::fs::remove_file(input);
+    let _ = std::fs::remove_file(output);
+}
+
+#[test]
+fn convert_command_rejects_an_unknown_input_format() {
+    let result = bdu_command()
+        .args([
+            "convert",
+            "--input-format",
+            "yaml",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unsupported BOM format"));
+}

@@ -87,13 +87,7 @@ fn omits_bom_ref_when_converting_to_versions_before_1_5() {
         "components": [{"type": "library", "bom-ref": "pkg-a", "name": "openssl"}]
     }"#;
 
-    let result = convert_bytes(
-        input,
-        None,
-        BomFormat::Json,
-        Some(SpecVersion::V1_4),
-    )
-    .unwrap();
+    let result = convert_bytes(input, None, BomFormat::Json, Some(SpecVersion::V1_4)).unwrap();
     let output = String::from_utf8(result.output).unwrap();
 
     assert!(!output.contains("bom-ref"));
@@ -110,4 +104,57 @@ fn rejects_component_without_name() {
 
     let error = parse_bytes(input, Some(BomFormat::Json)).unwrap_err();
     assert!(error.to_string().contains("components[].name"));
+}
+
+#[test]
+fn rejects_malformed_json_before_component_extraction() {
+    let error = parse_bytes(br#"{"bomFormat":"CycloneDX","specVersion":"1.7""#, None).unwrap_err();
+
+    assert!(error.to_string().contains("JSON"));
+}
+
+#[test]
+fn rejects_unknown_json_specification_version() {
+    let input = br#"{
+        "bomFormat": "CycloneDX",
+        "specVersion": "2.0",
+        "version": 1,
+        "components": [{"name": "openssl"}]
+    }"#;
+
+    let error = parse_bytes(input, None).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported CycloneDX specification version")
+    );
+}
+
+#[test]
+fn rejects_xml_without_a_cyclonedx_namespace() {
+    let error = parse_bytes(
+        br#"<bom version="1"><components><component><name>openssl</name></component></components></bom>"#,
+        None,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("namespace"));
+}
+
+#[test]
+fn escapes_component_values_when_serializing_xml() {
+    let input = br#"{
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "version": 1,
+        "components": [{"name": "lib&core", "version": "1<2", "purl": "pkg:generic/lib?x=\"1\""}]
+    }"#;
+
+    let result = convert_bytes(input, None, BomFormat::Xml, None).unwrap();
+    let output = String::from_utf8(result.output).unwrap();
+
+    assert!(output.contains("<name>lib&amp;core</name>"));
+    assert!(output.contains("<version>1&lt;2</version>"));
+    assert!(output.contains("&quot;1&quot;"));
 }
