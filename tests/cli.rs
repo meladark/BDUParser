@@ -136,6 +136,61 @@ fn scan_command_human_output_explains_empty_result() {
 }
 
 #[test]
+fn report_command_human_output_explains_empty_result() {
+    let (database, sbom) = empty_scan_fixture("report-human");
+    let output_prefix =
+        std::env::temp_dir().join(format!("bdu-cli-report-human-{}", std::process::id()));
+
+    let output = bdu_command()
+        .args([
+            "report",
+            sbom.to_str().unwrap(),
+            "--database",
+            database.to_str().unwrap(),
+            "--output-prefix",
+            output_prefix.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("No vulnerabilities found"));
+
+    let _ = std::fs::remove_file(database);
+    let _ = std::fs::remove_file(sbom);
+}
+
+#[test]
+fn report_command_json_output_describes_empty_result() {
+    let (database, sbom) = empty_scan_fixture("report-json");
+    let output_prefix =
+        std::env::temp_dir().join(format!("bdu-cli-report-json-{}", std::process::id()));
+
+    let output = bdu_command()
+        .args([
+            "report",
+            sbom.to_str().unwrap(),
+            "--database",
+            database.to_str().unwrap(),
+            "--output-prefix",
+            output_prefix.to_str().unwrap(),
+            "--output-mode",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["command"], "report");
+    assert_eq!(value["data"]["generated"], false);
+    assert_eq!(value["data"]["artifacts"], serde_json::json!([]));
+
+    let _ = std::fs::remove_file(database);
+    let _ = std::fs::remove_file(sbom);
+}
+
+#[test]
 fn convert_command_detects_output_format_from_json_extension() {
     let input = std::env::temp_dir().join(format!("bdu-cli-input-{}.json", std::process::id()));
     let output = std::env::temp_dir().join(format!("bdu-cli-output-{}.json", std::process::id()));

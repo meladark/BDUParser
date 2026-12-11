@@ -180,7 +180,11 @@ pub(crate) fn render_report_human(
     let summary = scan_summary(sbom, database, full, bugs);
     let mut output = format!(
         "SBOM: {}\nDatabase: {}\nMatching: {}\nVulnerabilities: {}\nAffected components: {}\n",
-        sbom, database, summary["matching"], summary["findings"], summary["affected_components"],
+        sbom,
+        database,
+        summary["matching"].as_str().unwrap_or_default(),
+        summary["findings"],
+        summary["affected_components"],
     );
     if artifacts.is_empty() {
         output.push_str("No vulnerabilities found; reports were not generated.\n");
@@ -282,10 +286,13 @@ fn format_severity_summary(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use bdu_parser::bd::Bugs;
+    use bdu_parser::{bd::Bugs, storage::BduUpdateStats};
     use serde_json::json;
 
-    use super::{render_scan_human, scan_envelope};
+    use super::{
+        Artifact, render_report_human, render_scan_human, report_envelope, scan_envelope,
+        update_envelope,
+    };
 
     fn bug(name: &str, version: &str, purl: Option<&str>, severity: Option<&str>) -> Bugs {
         serde_json::from_value(json!({
@@ -371,6 +378,66 @@ mod tests {
     fn empty_scan_human_output_is_explicit_without_null_values() {
         let rendered = render_scan_human("bom.json", "bdu.sqlite", false, &[]);
 
+        assert!(rendered.contains("No vulnerabilities found"));
+        assert!(!rendered.contains("null"));
+    }
+
+    #[test]
+    fn update_envelope_reports_all_record_counters() {
+        let value = serde_json::to_value(update_envelope(
+            "bdu.sqlite",
+            BduUpdateStats {
+                new_records: 2,
+                updated_records: 1,
+                unchanged_records: 3,
+                total_records: 6,
+            },
+        ))
+        .unwrap();
+
+        assert_eq!(value["command"], "update");
+        assert_eq!(value["data"]["new_records"], 2);
+        assert_eq!(value["data"]["updated_records"], 1);
+        assert_eq!(value["data"]["unchanged_records"], 3);
+        assert_eq!(value["data"]["total_records"], 6);
+    }
+
+    #[test]
+    fn report_envelope_lists_generated_artifacts() {
+        let artifacts = vec![
+            Artifact {
+                kind: "pdf".to_string(),
+                path: "report.pdf".to_string(),
+            },
+            Artifact {
+                kind: "xlsx".to_string(),
+                path: "report.xlsx".to_string(),
+            },
+            Artifact {
+                kind: "html".to_string(),
+                path: "report.html".to_string(),
+            },
+        ];
+
+        let value = serde_json::to_value(report_envelope(
+            "bom.json",
+            "bdu.sqlite",
+            false,
+            &[],
+            &artifacts,
+        ))
+        .unwrap();
+
+        assert_eq!(value["command"], "report");
+        assert_eq!(value["data"]["generated"], true);
+        assert_eq!(value["data"]["artifacts"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn empty_report_human_output_is_explicit() {
+        let rendered = render_report_human("bom.json", "bdu.sqlite", false, &[], &[]);
+
+        assert!(rendered.contains("Matching: version-aware"));
         assert!(rendered.contains("No vulnerabilities found"));
         assert!(!rendered.contains("null"));
     }

@@ -15,7 +15,10 @@ use clap::{Parser, Subcommand};
 
 #[path = "bdu/output.rs"]
 mod output;
-use output::{OutputMode, render_scan_human, scan_envelope};
+use output::{
+    Artifact, OutputMode, render_report_human, render_scan_human, render_update_human,
+    report_envelope, scan_envelope, update_envelope,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "bdu", version, about = "Analyze CycloneDX SBOMs against BDU")]
@@ -115,7 +118,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
             output_version,
             ..
         } => convert(input, output, input_format, output_format, output_version),
-        Commands::Update { database, .. } => run_async(update(database)),
+        Commands::Update {
+            database,
+            output_mode,
+        } => run_async(update(database, output_mode.unwrap_or(OutputMode::Human))),
         Commands::Scan {
             sbom,
             database,
@@ -128,8 +134,14 @@ fn run(cli: Cli) -> Result<(), CliError> {
             database,
             output_prefix,
             full,
-            ..
-        } => run_async(report(sbom, database, output_prefix, full)),
+            output_mode,
+        } => run_async(report(
+            sbom,
+            database,
+            output_prefix,
+            full,
+            output_mode.unwrap_or(OutputMode::Human),
+        )),
     }
 }
 
@@ -200,15 +212,20 @@ where
         .block_on(future)
 }
 
-async fn update(database: String) -> Result<(), CliError> {
+async fn update(database: String, output_mode: OutputMode) -> Result<(), CliError> {
     let db = BD::from_database_url(&database)
         .await
         .map_err(CliError::runtime)?;
-    let new_records = db.update().await.map_err(CliError::runtime)?;
-    println!(
-        "{}",
-        serde_json::json!({"updated": true, "new_records": new_records})
-    );
+    let stats = db.update_with_stats().await.map_err(CliError::runtime)?;
+    let envelope = update_envelope(&database, stats);
+    match output_mode {
+        OutputMode::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&envelope)
+                .map_err(|error| CliError::runtime(error.to_string()))?
+        ),
+        OutputMode::Human => print!("{}", render_update_human(&database, stats)),
+    }
     Ok(())
 }
 
@@ -257,6 +274,7 @@ async fn report(
     database: String,
     output_prefix: String,
     full: bool,
+    output_mode: OutputMode,
 ) -> Result<(), CliError> {
     let db = BD::from_database_url(&database)
         .await
@@ -264,27 +282,97 @@ async fn report(
     let sbom_path = sbom.to_string_lossy().into_owned();
     let bugs = db.find(&sbom_path, full).await.map_err(CliError::runtime)?;
     if bugs.is_empty() {
-        println!(
-            "{}",
-            serde_json::json!({"generated": false, "vulnerabilities": 0})
-        );
+        let envelope = report_envelope(&sbom_path, &database, full, &bugs, &[]);
+        emit_report_output(
+            output_mode,
+            &envelope,
+            &sbom_path,
+            &database,
+            full,
+            &bugs,
+            &[],
+        )?;
         return Ok(());
     }
-    let vulnerability_count = bugs.len();
     let components = load_sbom_components(&sbom_path).map_err(CliError::runtime)?;
-    get_pdf_with_components_and_source(bugs.clone(), components, Some(&sbom_path), &output_prefix)
-        .map_err(CliError::runtime)?;
-    get_excel(bugs.clone(), &output_prefix).map_err(CliError::runtime)?;
-    get_html(bugs, &output_prefix).map_err(CliError::runtime)?;
-    println!(
-        "{}",
-        serde_json::json!({
-            "generated": true,
-            "vulnerabilities": vulnerability_count,
-            "pdf_path": format!("{}.pdf", output_prefix),
-            "xlsx_path": format!("{}.xlsx", output_prefix),
-            "html_path": format!("{}.html", output_prefix),
-        })
-    );
+    let mut artifacts = Vec::new();
+    if let Err(error) = get_pdf_with_components_and_source(
+        bugs.clone(),
+        components,
+        Some(&sbom_path),
+        &output_prefix,
+    ) {
+        return Err(report_error(error, &artifacts));
+    }
+    artifacts.push(Artifact {
+        kind: "pdf".to_string(),
+        path: format!("{}.pdf", output_prefix),
+    });
+
+    if let Err(error) = get_excel(bugs.clone(), &output_prefix) {
+        return Err(report_error(error, &artifacts));
+    }
+    artifacts.push(Artifact {
+        kind: "xlsx".to_string(),
+        path: format!("{}.xlsx", output_prefix),
+    });
+
+    if let Err(error) = get_html(bugs.clone(), &output_prefix) {
+        return Err(report_error(error, &artifacts));
+    }
+    artifacts.push(Artifact {
+        kind: "html".to_string(),
+        path: format!("{}.html", output_prefix),
+    });
+
+    let envelope = report_envelope(&sbom_path, &database, full, &bugs, &artifacts);
+    emit_report_output(
+        output_mode,
+        &envelope,
+        &sbom_path,
+        &database,
+        full,
+        &bugs,
+        &artifacts,
+    )?;
+    Ok(())
+}
+
+fn report_error(error: String, artifacts: &[Artifact]) -> CliError {
+    let created = artifacts
+        .iter()
+        .map(|artifact| artifact.path.as_str())
+        .collect::<Vec<_>>();
+    if created.is_empty() {
+        CliError::runtime(error)
+    } else {
+        CliError::runtime(format!(
+            "{}; already created: {}",
+            error,
+            created.join(", ")
+        ))
+    }
+}
+
+fn emit_report_output(
+    output_mode: OutputMode,
+    envelope: &output::CliEnvelope,
+    sbom: &str,
+    database: &str,
+    full: bool,
+    bugs: &[bdu_parser::bd::Bugs],
+    artifacts: &[Artifact],
+) -> Result<(), CliError> {
+    match output_mode {
+        OutputMode::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(envelope)
+                .map_err(|error| CliError::runtime(error.to_string()))?
+        ),
+        OutputMode::Human => print!(
+            "{}",
+            render_report_human(sbom, database, full, bugs, artifacts)
+        ),
+    }
     Ok(())
 }
