@@ -12,12 +12,24 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      BDU_TEST_DATABASE_URL: postgresql://bdu:bdu@localhost:5438/bdu
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
       - name: Start containers
-        run: docker-compose -f "docker-compose.yml" up -d
+        run: docker compose -f "docker-compose.yml" up -d
+      - name: Wait for PostgreSQL
+        run: |
+          for attempt in $(seq 1 30); do
+            if docker compose -f "docker-compose.yml" exec -T postgresql pg_isready -U bdu -d bdu -p 5433; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose -f "docker-compose.yml" logs postgresql
+          exit 1
       - name: Build
         run: cargo build --verbose
       - name: Run Load
@@ -26,4 +38,4 @@ jobs:
         run: cargo test --verbose
       - name: Stop containers
         if: always()
-        run: docker-compose -f "docker-compose.yml" down
+        run: docker compose -f "docker-compose.yml" down
