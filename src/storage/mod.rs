@@ -48,6 +48,14 @@ pub(crate) struct StoredBug {
     pub vuln: crate::bdu::Component,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BduUpdateStats {
+    pub new_records: usize,
+    pub updated_records: usize,
+    pub unchanged_records: usize,
+    pub total_records: usize,
+}
+
 #[derive(Clone)]
 pub enum Storage {
     Sqlite(SqliteStorage),
@@ -89,6 +97,16 @@ impl Storage {
         match self {
             Self::Sqlite(storage) => storage.upsert_bdu(records).await,
             Self::Postgres(storage) => storage.upsert_bdu(records).await,
+        }
+    }
+
+    pub(crate) async fn upsert_bdu_with_stats(
+        &self,
+        records: &[crate::bdu::Component],
+    ) -> Result<BduUpdateStats, StorageError> {
+        match self {
+            Self::Sqlite(storage) => storage.upsert_bdu_with_stats(records).await,
+            Self::Postgres(storage) => storage.upsert_bdu_with_stats(records).await,
         }
     }
 

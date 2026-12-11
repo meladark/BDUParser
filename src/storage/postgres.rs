@@ -6,7 +6,7 @@ use crate::{
     cyclonedx::{BomComponent, ParsedBom, SpecVersion},
 };
 
-use super::{StorageError, StoredBug, StoredSbom, streebog256_hex};
+use super::{BduUpdateStats, StorageError, StoredBug, StoredSbom, streebog256_hex};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/postgres");
 
@@ -198,25 +198,51 @@ impl PostgresStorage {
     }
 
     pub(crate) async fn upsert_bdu(&self, records: &[BduComponent]) -> Result<usize, StorageError> {
+        Ok(self.upsert_bdu_with_stats(records).await?.new_records)
+    }
+
+    pub(crate) async fn upsert_bdu_with_stats(
+        &self,
+        records: &[BduComponent],
+    ) -> Result<BduUpdateStats, StorageError> {
         let mut transaction = self.pool.begin().await?;
-        let mut new_records = 0;
+        let mut stats = BduUpdateStats {
+            new_records: 0,
+            updated_records: 0,
+            unchanged_records: 0,
+            total_records: records.len(),
+        };
+
         for record in records {
-            let inserted = sqlx::query(
-                "INSERT INTO bdu_vulnerabilities (id, raw_json) VALUES ($1, $2) ON CONFLICT(id) DO NOTHING",
+            let payload = serde_json::to_string(record)?;
+            let existing = sqlx::query_scalar::<_, String>(
+                "SELECT raw_json FROM bdu_vulnerabilities WHERE id = $1",
             )
             .bind(&record.id)
-            .bind(serde_json::to_string(record)?)
-            .execute(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await?;
-            if inserted.rows_affected() > 0 {
-                new_records += 1;
-            } else {
+
+            if existing.as_deref() == Some(payload.as_str()) {
+                stats.unchanged_records += 1;
+                continue;
+            }
+
+            if existing.is_some() {
+                stats.updated_records += 1;
                 sqlx::query("UPDATE bdu_vulnerabilities SET raw_json = $1 WHERE id = $2")
-                    .bind(serde_json::to_string(record)?)
+                    .bind(&payload)
                     .bind(&record.id)
                     .execute(&mut *transaction)
                     .await?;
+            } else {
+                stats.new_records += 1;
+                sqlx::query("INSERT INTO bdu_vulnerabilities (id, raw_json) VALUES ($1, $2)")
+                    .bind(&record.id)
+                    .bind(&payload)
+                    .execute(&mut *transaction)
+                    .await?;
             }
+
             sqlx::query("DELETE FROM bdu_version_ranges WHERE bdu_id = $1")
                 .bind(&record.id)
                 .execute(&mut *transaction)
@@ -243,8 +269,9 @@ impl PostgresStorage {
                 }
             }
         }
+
         transaction.commit().await?;
-        Ok(new_records)
+        Ok(stats)
     }
 
     pub(crate) async fn find_bugs(

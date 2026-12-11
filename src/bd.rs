@@ -9,7 +9,7 @@ use crate::{
     bdu::{self, Component, xlsx_parser},
     cyclonedx::{self, BomComponent, ParsedBom},
     sbom5,
-    storage::{DatabaseConfig, Storage},
+    storage::{BduUpdateStats, DatabaseConfig, Storage},
 };
 use log::{debug, error, info};
 use postgres::types::Json;
@@ -214,6 +214,10 @@ impl BD {
     /// Необходимо чтобы в системе стоял *wget*.
     /// Не поддерживается Windows
     pub async fn update(&self) -> Result<usize, String> {
+        Ok(self.update_with_stats().await?.new_records)
+    }
+
+    pub async fn update_with_stats(&self) -> Result<BduUpdateStats, String> {
         info!("Starting BDU dataset refresh");
         let tmp_dir = TempDir::new("BDUParser")
             .map_err(|e| format!("Не могу создать временную папку: {}", e))?;
@@ -241,11 +245,17 @@ impl BD {
                 info!("Parsed {} BDU records from XLSX dataset", components.len());
                 if let Some(storage) = &self.storage {
                     return storage
-                        .upsert_bdu(&components)
+                        .upsert_bdu_with_stats(&components)
                         .await
                         .map_err(|error| error.to_string());
                 }
-                return self.upload(&components).await;
+                let new_records = self.upload(&components).await?;
+                return Ok(BduUpdateStats {
+                    new_records,
+                    updated_records: 0,
+                    unchanged_records: components.len().saturating_sub(new_records),
+                    total_records: components.len(),
+                });
             } else {
                 error!("Failed to parse downloaded BDU XLSX dataset");
                 return Err("Faild to parse xlsx BDU".to_string());
