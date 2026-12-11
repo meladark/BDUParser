@@ -130,15 +130,40 @@ impl PostgresStorage {
 
         let normalized_json = serde_json::to_string(parsed)?;
         let mut transaction = self.pool.begin().await?;
-        let document_id: i64 = sqlx::query_scalar(
-            "INSERT INTO sbom_documents (content_hash, spec_version, source_bytes, normalized_json) VALUES ($1, $2, $3, $4) RETURNING id",
+        let document_id: i64 = match sqlx::query_scalar(
+            "INSERT INTO sbom_documents (content_hash, spec_version, source_bytes, normalized_json) VALUES ($1, $2, $3, $4) ON CONFLICT (content_hash) DO NOTHING RETURNING id",
         )
         .bind(&hash)
         .bind(parsed.spec_version.to_string())
         .bind(source_bytes)
         .bind(normalized_json)
         .fetch_one(&mut *transaction)
-        .await?;
+        .await
+        {
+            Ok(document_id) => document_id,
+            Err(sqlx::Error::RowNotFound) => {
+                transaction.commit().await?;
+                let existing = sqlx::query_as::<_, (i64, String)>(
+                    "SELECT id, spec_version FROM sbom_documents WHERE content_hash = $1",
+                )
+                .bind(&hash)
+                .fetch_one(&self.pool)
+                .await?;
+                let components = self.load_components(existing.0).await?;
+                let spec_version = existing
+                    .1
+                    .parse::<SpecVersion>()
+                    .map_err(|error| StorageError::InvalidSpecVersion(error.to_string()))?;
+                return Ok(StoredSbom {
+                    id: existing.0,
+                    hash,
+                    spec_version,
+                    components,
+                    cached: true,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
         for component in &parsed.components {
             sqlx::query(
             "INSERT INTO bdu_sbom_components (document_id, bom_ref, group_name, name, version, purl, raw_json, major, minor, patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
