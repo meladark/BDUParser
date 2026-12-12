@@ -248,6 +248,46 @@ mod test {
         fs::remove_file(report_path).expect("failed to delete txt report");
     }
 
+    #[test]
+    fn test_html_escapes_untrusted_fields() {
+        let file_name = format!("html-report-{}", std::process::id());
+        let report_path = format!("{}.html", file_name);
+        let bug = Bugs {
+            component: sbom5::Component {
+                name: "openssl <script>alert('x')</script>".to_string(),
+                ..Default::default()
+            },
+            vuln: bdu::Component {
+                id: "BDU:2026-0001\"><script>alert(1)</script>".to_string(),
+                name_vuln: Some("<img src=x onerror=alert(1)>".to_string()),
+                desc_vuln: Some("description & details".to_string()),
+                source_sites: Some(vec!["https://example.test/?q=\"x\"&next=<bad>".to_string()]),
+                ..Default::default()
+            },
+        };
+
+        get_html(vec![bug], &file_name).expect("failed to create html report");
+        let report = fs::read_to_string(&report_path).expect("failed to read html report");
+        assert!(report.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+        assert!(report.contains("&lt;img src=x onerror=alert(1)&gt;"));
+        assert!(report.contains("description &amp; details"));
+        assert!(!report.contains("<script>alert"));
+        assert!(!report.contains("<img src=x"));
+        fs::remove_file(report_path).expect("failed to delete html report");
+    }
+
+    #[test]
+    fn test_txt_report_creates_parent_directories() {
+        let directory = env::temp_dir().join(format!("bdu-report-parent-{}", std::process::id()));
+        let file_name = directory.join("nested/report");
+        let report_path = file_name.with_extension("txt");
+        let _ = fs::remove_dir_all(&directory);
+
+        get_txt(&[], file_name.to_str().unwrap()).expect("failed to create nested txt report");
+        assert!(report_path.exists());
+        fs::remove_dir_all(directory).expect("failed to delete nested report directory");
+    }
+
     #[tokio::test]
     async fn test_html() {
         let file_name = "dist/test_html_report".to_string();

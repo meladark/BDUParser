@@ -65,7 +65,9 @@ pub fn get_pdf_with_components_and_source(
     }
 
     let pdf = typst_pdf::pdf(&document, Smart::Auto, None);
-    fs::write(format!("{}.pdf", name), pdf)
+    let output_path = format!("{}.pdf", name);
+    ensure_report_parent(&output_path)?;
+    fs::write(&output_path, pdf)
         .map_err(|e| format!("Failed to write PDF report {}.pdf: {}", name, e))?;
     info!("Generated PDF report {}.pdf", name);
     Ok(())
@@ -205,7 +207,9 @@ pub fn get_html(bugs: Vec<Bugs>, name: &String) -> Result<(), String> {
 
     html.push_str("</main>\n</body>\n</html>\n");
 
-    fs::write(format!("{}.html", name), html)
+    let output_path = format!("{}.html", name);
+    ensure_report_parent(&output_path)?;
+    fs::write(&output_path, html)
         .map_err(|e| format!("Failed to write HTML report {}.html: {}", name, e))?;
     info!("Generated HTML report {}.html", name);
     Ok(())
@@ -219,7 +223,9 @@ pub fn get_txt(bugs: &[Bugs], name: &str) -> Result<(), String> {
         bugs.len()
     );
 
-    fs::write(format!("{}.txt", name), build_txt_report(bugs))
+    let output_path = format!("{}.txt", name);
+    ensure_report_parent(&output_path)?;
+    fs::write(&output_path, build_txt_report(bugs))
         .map_err(|e| format!("Failed to write TXT report {}.txt: {}", name, e))?;
     info!("Generated TXT report {}.txt", name);
     Ok(())
@@ -301,6 +307,17 @@ fn escape_txt(input: &str) -> String {
         }
         escaped
     })
+}
+
+fn ensure_report_parent(path: &str) -> Result<(), String> {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!("Failed to create report directory {}: {}", parent.display(), error)
+            })?;
+        }
+    }
+    Ok(())
 }
 
 struct TypstReportWorld {
@@ -823,8 +840,10 @@ pub fn get_excel(bugs: Vec<Bugs>, name: &String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
 
+    let output_path = format!("{}.xlsx", name);
+    ensure_report_parent(&output_path)?;
     workbook
-        .save(format!("{}.xlsx", name))
+        .save(&output_path)
         .map_err(|e| e.to_string())?;
     info!("Generated Excel report {}.xlsx", name);
     Ok(())

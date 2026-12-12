@@ -88,3 +88,22 @@ async fn sqlite_rolls_back_document_when_component_insert_fails() {
     drop(storage);
     let _ = std::fs::remove_file(path);
 }
+
+#[tokio::test]
+async fn sqlite_treats_malicious_component_and_bdu_names_as_values() {
+    let path = storage_path("names");
+    let _ = std::fs::remove_file(&path);
+    let storage = Storage::open(DatabaseConfig::Sqlite { path: path.clone() })
+        .await
+        .unwrap();
+    let malicious_name = "openssl'); DROP TABLE bdu_vulnerabilities; --";
+    let mut bom = sample_bom();
+    bom.components[0].name = malicious_name.to_string();
+    bom.components[0].raw = json!({"name": malicious_name});
+    let saved = storage.save_sbom(b"malicious-name-sbom", &bom).await.unwrap();
+
+    assert_eq!(saved.components[0].name, malicious_name);
+    assert_eq!(storage.sbom_document_count().await.unwrap(), 1);
+    drop(storage);
+    let _ = std::fs::remove_file(path);
+}

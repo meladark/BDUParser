@@ -433,4 +433,30 @@ mod tests {
         drop(storage);
         let _ = std::fs::remove_file(path);
     }
+
+    #[tokio::test]
+    async fn stores_sql_like_component_and_bdu_names_without_changing_schema() {
+        let path = PathBuf::from(format!(
+            "{}/bdu-storage-sql-like-names-{}.sqlite",
+            std::env::temp_dir().display(),
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let storage = SqliteStorage::open(path.clone()).await.unwrap();
+        let malicious_name = "openssl'); DROP TABLE bdu_vulnerabilities; --";
+        let record = bdu_record("BDU:malicious'; DROP TABLE bdu_vulnerabilities; --", malicious_name, Vec::new());
+        storage.upsert_bdu(&[record]).await.unwrap();
+
+        let mut document = sbom();
+        document.components[0].name = malicious_name.to_string();
+        let saved = storage.save_sbom(b"sql-like-names", &document).await.unwrap();
+        let bugs = storage.find_bugs(saved.id, true).await.unwrap();
+        assert_eq!(bugs.len(), 1);
+        assert_eq!(bugs[0].component.name, malicious_name);
+        assert_eq!(storage.sbom_document_count().await.unwrap(), 1);
+        assert_eq!(storage.upsert_bdu(&[]).await.unwrap(), 0);
+
+        drop(storage);
+        let _ = std::fs::remove_file(path);
+    }
 }
