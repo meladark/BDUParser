@@ -89,6 +89,155 @@ pub struct Platform {
     pub version: Option<String>,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{Version, parse_version_ranges};
+
+    fn version(
+        from: Option<&str>,
+        to: Option<&str>,
+        only: Option<&str>,
+        inclusive: bool,
+        name: &str,
+    ) -> Version {
+        Version {
+            from: from.map(str::to_string),
+            to: to.map(str::to_string),
+            only: only.map(str::to_string),
+            inclusive,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn parses_all_supported_range_forms_in_source_order() {
+        let input = "от 1.0.0 до 2.0.0 включительно (First), от 3 до 4 (Second), до 5 (Third), до 6 включительно (Fourth), 7.0 (Fifth)";
+
+        assert_eq!(
+            parse_version_ranges(input),
+            vec![
+                version(Some("1.0.0"), Some("2.0.0"), None, true, "First"),
+                version(Some("3"), Some("4"), None, false, "Second"),
+                version(None, Some("5"), None, false, "Third"),
+                version(None, Some("6"), None, true, "Fourth"),
+                version(None, None, Some("7.0"), false, "Fifth"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_known_bdu_records() {
+        assert_eq!(
+            parse_version_ranges("от 45.0.0 до 48.0.0 (Expo Software Development Kit (SDK))"),
+            vec![version(
+                Some("45.0.0"),
+                Some("48.0.0"),
+                None,
+                false,
+                "Expo Software Development Kit (SDK)",
+            )]
+        );
+
+        assert_eq!(
+            parse_version_ranges("от 10 до 10.15.2.2 (TelePresence Collaboration Endpoint (CE)), от 9 до 9.15.13.0 (TelePresence Collaboration Endpoint (CE)), до 10.15.1 (RoomOS)"),
+            vec![
+                version(
+                    Some("10"),
+                    Some("10.15.2.2"),
+                    None,
+                    false,
+                    "TelePresence Collaboration Endpoint (CE)",
+                ),
+                version(
+                    Some("9"),
+                    Some("9.15.13.0"),
+                    None,
+                    false,
+                    "TelePresence Collaboration Endpoint (CE)",
+                ),
+                version(None, Some("10.15.1"), None, false, "RoomOS"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_malformed_ranges_without_reordering_valid_ranges() {
+        let input = "от 1 до (Missing upper), malformed, до 2 (Valid),  (Missing name), от 3 до 4 (Also valid)";
+
+        assert_eq!(
+            parse_version_ranges(input),
+            vec![
+                version(None, Some("2"), None, false, "Valid"),
+                version(Some("3"), Some("4"), None, false, "Also valid"),
+            ]
+        );
+    }
+}
+
+/// Parses the comma-separated version range cells used by the BDU workbook.
+pub(crate) fn parse_version_ranges(cell: &str) -> Vec<Version> {
+    cell.split(", ")
+        .filter_map(parse_version_range)
+        .collect()
+}
+
+fn parse_version_range(value: &str) -> Option<Version> {
+    let value = value.trim();
+    let name_start = value.find(" (")?;
+    if !value.ends_with(')') {
+        return None;
+    }
+
+    let name = value[name_start + 2..value.len() - 1].trim();
+    if name.is_empty() {
+        return None;
+    }
+    let range = value[..name_start].trim();
+
+    if let Some(bounds) = range.strip_prefix("от ") {
+        let (from, to) = bounds.split_once(" до ")?;
+        let inclusive = to.strip_suffix(" включительно").is_some();
+        let to = to.strip_suffix(" включительно").unwrap_or(to).trim();
+        let from = from.trim();
+        if from.is_empty() || to.is_empty() {
+            return None;
+        }
+        return Some(Version {
+            from: Some(from.to_string()),
+            to: Some(to.to_string()),
+            only: None,
+            inclusive,
+            name: name.to_string(),
+        });
+    }
+
+    if let Some(to) = range.strip_prefix("до ") {
+        let inclusive = to.strip_suffix(" включительно").is_some();
+        let to = to.strip_suffix(" включительно").unwrap_or(to).trim();
+        if to.is_empty() {
+            return None;
+        }
+        return Some(Version {
+            from: None,
+            to: Some(to.to_string()),
+            only: None,
+            inclusive,
+            name: name.to_string(),
+        });
+    }
+
+    if range.is_empty() || range.contains("от ") || range.contains("до ") {
+        return None;
+    }
+    Some(Version {
+        from: None,
+        to: None,
+        only: Some(range.to_string()),
+        inclusive: false,
+        name: name.to_string(),
+    })
+}
+
 #[allow(dead_code)]
 pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> {
     info!("Parsing BDU XLSX sheet '{}' from {:?}", sheet_name, pt);
@@ -178,110 +327,12 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                 .map(&str::to_string)
                                 .collect()
                         ),
-                        versions: {
-                            let mut ret: Vec<Version> = Vec::new();
-                            // TODO: добавить нормальные формы для всех полей
-                            let re = Regex::new(
-                                r"^до (?<to_4>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) включительно \((?<name_5>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$|^от (?<from_1>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) до (?<to_1>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) включительно \((?<name_2>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$|^от (?<from_2>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) до (?<to_2>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) \((?<name_3>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$|^до (?<to_3>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) \((?<name_4>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$|(?<only>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) \((?<name_1>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$"
-                            ).unwrap();
-                            for version in range
+                        versions: parse_version_ranges(
+                            &range
                                 .get_value((hight.try_into().unwrap(), (5).try_into().unwrap()))
                                 .expect("version")
-                                .to_string()
-                                .split(", ")
-                                .map(&str::to_string)
-                                .into_iter() {
-                                let Some(caps) = re.captures(&version) else {
-                                    continue;
-                                };
-                                ret.push(Version {
-                                    from: {
-                                        let mut ret = "".to_string();
-                                        let names = ["from_1", "from_2"];
-                                        for name in names {
-                                            let c = caps
-                                                .name(name)
-                                                .map_or("", |m| m.as_str())
-                                                .to_string();
-                                            if c != "" {
-                                                ret = c;
-                                            }
-                                        }
-                                        if ret != "".to_string() {
-                                            Some(ret)
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                    to: {
-                                        let mut ret = "".to_string();
-                                        let names = ["to_1", "to_2", "to_3", "to_4"];
-                                        for name in names {
-                                            let c = caps
-                                                .name(name)
-                                                .map_or("", |m| m.as_str())
-                                                .to_string();
-                                            if c != "" {
-                                                ret = c;
-                                            }
-                                        }
-                                        if ret != "".to_string() {
-                                            Some(ret)
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                    only: {
-                                        let ret = caps
-                                            .name("only")
-                                            .map_or("", |m| m.as_str())
-                                            .to_string();
-                                        if ret != "".to_string() {
-                                            Some(ret)
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                    inclusive: {
-                                        if
-                                            caps
-                                                .name("to_1")
-                                                .map_or("", |m| m.as_str())
-                                                .to_string() != "" ||
-                                            caps
-                                                .name("to_4")
-                                                .map_or("", |m| m.as_str())
-                                                .to_string() != ""
-                                        {
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    },
-                                    name: {
-                                        let mut ret = "".to_string();
-                                        let names = [
-                                            "name_1",
-                                            "name_2",
-                                            "name_3",
-                                            "name_4",
-                                            "name_5",
-                                        ];
-                                        for name in names {
-                                            let c = caps
-                                                .name(name)
-                                                .map_or("", |m| m.as_str())
-                                                .to_string();
-                                            if c != "" {
-                                                ret = c;
-                                            }
-                                        }
-                                        ret
-                                    },
-                                });
-                            }
-                            ret
-                        },
+                                .to_string(),
+                        ),
                         software_types: {
                             let ret: Option<Vec<String>> = Some(
                                 range
