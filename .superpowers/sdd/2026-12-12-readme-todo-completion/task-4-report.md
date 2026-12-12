@@ -17,3 +17,16 @@
 
 The initial local Cargo builds were also affected by an inherited `CPPFLAGS=/opt/homebrew/opt/llvm/include`; removing that environment variable allowed the focused build to complete.
 
+## Round 1 review fixes
+
+- The explicitly invoked ignored migration test now fails with `BDU_TEST_DATABASE_URL must be set when running this ignored test` when the URL is absent. The ordinary non-ignored test run remains unchanged because the migration test is still marked `#[ignore]`.
+- Added value-level checks for the migrated vulnerability ID/raw JSON, range name/bounds/only-version/inclusive flag, SBOM source bytes/spec/hash, and normalized component name/version/purl/raw JSON.
+- Confirmed all migration, reopen, and preservation queries use the generated isolated database URL. Cleanup drops that database through a separate admin connection after the isolated storage pools are closed.
+
+Round 1 verification:
+
+- `env -u CPPFLAGS BDU_TEST_DATABASE_URL=postgresql://bdu:bdu@localhost:5438/bdu cargo test --test storage_postgres -- --ignored --nocapture` — passed against the running Docker PostgreSQL service.
+- `env -u CPPFLAGS env -u BDU_TEST_DATABASE_URL cargo test --test storage_postgres -- --ignored --nocapture` — failed as intended with the required-URL error.
+- `env -u CPPFLAGS cargo test --test storage_postgres` — passed; the ignored migration test remained excluded from the default run.
+- `rustfmt --edition 2024 tests/storage_postgres.rs` and `git diff --check` — passed.
+

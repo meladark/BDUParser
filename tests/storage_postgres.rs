@@ -1,6 +1,7 @@
 use bdu_parser::storage::{DatabaseConfig, PostgresSchemaKind, Storage, classify_postgres_schema};
 use sqlx::{PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
 use std::{error::Error, str::FromStr};
+use streebog::{Digest, Streebog256};
 
 #[test]
 fn classifies_new_legacy_and_empty_postgres_schemas() {
@@ -21,9 +22,8 @@ fn classifies_new_legacy_and_empty_postgres_schemas() {
 #[tokio::test]
 #[ignore = "requires a healthy PostgreSQL instance configured with BDU_TEST_DATABASE_URL"]
 async fn migrates_legacy_postgres_schema_in_isolated_database() -> Result<(), Box<dyn Error>> {
-    let Ok(url) = std::env::var("BDU_TEST_DATABASE_URL") else {
-        return Ok(());
-    };
+    let url = std::env::var("BDU_TEST_DATABASE_URL")
+        .map_err(|_| "BDU_TEST_DATABASE_URL must be set when running this ignored test")?;
 
     let database = format!(
         "bdu_migration_test_{}_{}",
@@ -56,6 +56,7 @@ async fn migrates_legacy_postgres_schema_in_isolated_database() -> Result<(), Bo
 async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
     let pool = PgPoolOptions::new().max_connections(2).connect(url).await?;
     create_legacy_schema(&pool).await?;
+    assert_count(&pool, "components", 1).await?;
     pool.close().await;
 
     let storage = Storage::open(DatabaseConfig::Postgres {
@@ -72,6 +73,67 @@ async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
     assert_count(&pool, "bdu_version_ranges", 1).await?;
     assert_count(&pool, "sbom_documents", 1).await?;
     assert_count(&pool, "bdu_sbom_components", 1).await?;
+    let (vulnerability_id, vulnerability_raw): (String, String) =
+        sqlx::query_as("SELECT id, raw_json FROM bdu_vulnerabilities")
+            .fetch_one(&pool)
+            .await?;
+    if vulnerability_id != "CVE-TEST-1"
+        || serde_json::from_str::<serde_json::Value>(&vulnerability_raw)?
+            != serde_json::json!({"id":"CVE-TEST-1","nameVuln":"Test vulnerability","versions":[{"name":"demo","from":"1.0.0","to":"2.0.0","inclusive":true}],"cwe":{}})
+    {
+        return Err("migrated vulnerability values are incorrect".into());
+    }
+    let (range_name, from, to, only, inclusive): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT name, from_version, to_version, only_version, inclusive FROM bdu_version_ranges",
+    )
+    .fetch_one(&pool)
+    .await?;
+    if (range_name, from, to, only, inclusive)
+        != (
+            "demo".to_owned(),
+            Some("1.0.0".to_owned()),
+            Some("2.0.0".to_owned()),
+            Some("1.5.0".to_owned()),
+            true,
+        )
+    {
+        return Err("migrated version range values are incorrect".into());
+    }
+    let (content_hash, spec_version, source_bytes): (String, String, Vec<u8>) =
+        sqlx::query_as("SELECT content_hash, spec_version, source_bytes FROM sbom_documents")
+            .fetch_one(&pool)
+            .await?;
+    if content_hash != streebog_hash(LEGACY_SOURCE.as_bytes())
+        || spec_version != "1.5"
+        || source_bytes != LEGACY_SOURCE.as_bytes()
+    {
+        return Err("migrated SBOM document values are incorrect".into());
+    }
+    let (component_name, component_version, component_purl, component_raw): (
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+    ) = sqlx::query_as("SELECT name, version, purl, raw_json FROM bdu_sbom_components")
+        .fetch_one(&pool)
+        .await?;
+    if (component_name, component_version, component_purl)
+        != (
+            "demo".to_owned(),
+            Some("1.0.0".to_owned()),
+            Some("pkg:generic/demo@1.0.0".to_owned()),
+        )
+        || serde_json::from_str::<serde_json::Value>(&component_raw)?
+            != serde_json::json!({"bom_ref":"pkg:generic/demo@1.0.0","group":null,"name":"demo","version":"1.0.0","purl":"pkg:generic/demo@1.0.0","raw":{"bom-ref":"pkg:generic/demo@1.0.0","name":"demo","version":"1.0.0","purl":"pkg:generic/demo@1.0.0"}})
+    {
+        return Err("migrated SBOM component values are incorrect".into());
+    }
     for table in ["BDU", "components", "SBOM_raw", "sbom_components"] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)",
@@ -118,15 +180,16 @@ async fn create_legacy_schema(pool: &PgPool) -> Result<(), Box<dyn Error>> {
         .bind(bdu)
         .execute(pool)
         .await?;
-    sqlx::query("INSERT INTO components (name, \"from\", \"to\", inclusive, from_major, from_minor, from_patch, to_major, to_minor, to_patch, id_bdu) VALUES ($1, $2, $3, $4, 1, 0, 0, 2, 0, 0, $5)")
+    sqlx::query("INSERT INTO components (name, \"from\", \"to\", \"only\", inclusive, from_major, from_minor, from_patch, to_major, to_minor, to_patch, id_bdu) VALUES ($1, $2, $3, $4, $5, 1, 0, 0, 2, 0, 0, $6)")
         .bind("demo")
         .bind("1.0.0")
         .bind("2.0.0")
+        .bind("1.5.0")
         .bind(true)
         .bind("CVE-TEST-1")
         .execute(pool)
         .await?;
-    let source = r#"{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"bom-ref":"pkg:generic/demo@1.0.0","name":"demo","version":"1.0.0","purl":"pkg:generic/demo@1.0.0"}]}"#;
+    let source = LEGACY_SOURCE;
     let document_id: i32 =
         sqlx::query_scalar("INSERT INTO \"SBOM_raw\" (sbom) VALUES ($1) RETURNING id")
             .bind(source)
@@ -141,6 +204,8 @@ async fn create_legacy_schema(pool: &PgPool) -> Result<(), Box<dyn Error>> {
         .await?;
     Ok(())
 }
+
+const LEGACY_SOURCE: &str = r#"{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"bom-ref":"pkg:generic/demo@1.0.0","name":"demo","version":"1.0.0","purl":"pkg:generic/demo@1.0.0"}]}"#;
 
 async fn assert_count(pool: &PgPool, table: &str, expected: i64) -> Result<(), Box<dyn Error>> {
     let query = format!("SELECT COUNT(*) FROM {table}");
@@ -160,4 +225,10 @@ fn database_url(url: &str, database: &str) -> String {
         result.push_str(query);
     }
     result
+}
+
+fn streebog_hash(input: &[u8]) -> String {
+    let mut hasher = Streebog256::new();
+    hasher.update(input);
+    hex::encode(hasher.finalize())
 }
