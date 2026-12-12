@@ -9,7 +9,7 @@ use std::{
 use bdu_parser::{
     bd::{BD, load_sbom_components},
     cyclonedx::{BomFormat, SpecVersion, convert_bytes, parse_bytes},
-    get_excel, get_html, get_pdf_with_components_and_source,
+    get_excel, get_html, get_pdf_with_components_and_source, get_txt,
 };
 use clap::{Parser, Subcommand};
 
@@ -401,6 +401,14 @@ async fn report(
     artifacts.push(Artifact {
         kind: "html".to_string(),
         path: format!("{}.html", output_prefix),
+    });
+
+    if let Err(error) = get_txt(&bugs, &output_prefix) {
+        return Err(report_error(error, &artifacts));
+    }
+    artifacts.push(Artifact {
+        kind: "txt".to_string(),
+        path: format!("{}.txt", output_prefix),
     });
 
     let envelope = report_envelope(&sbom_path, &database, full, &bugs, &artifacts);

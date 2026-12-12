@@ -417,6 +417,10 @@ mod tests {
                 kind: "html".to_string(),
                 path: "report.html".to_string(),
             },
+            Artifact {
+                kind: "txt".to_string(),
+                path: "report.txt".to_string(),
+            },
         ];
 
         let value = serde_json::to_value(report_envelope(
@@ -430,7 +434,9 @@ mod tests {
 
         assert_eq!(value["command"], "report");
         assert_eq!(value["data"]["generated"], true);
-        assert_eq!(value["data"]["artifacts"].as_array().unwrap().len(), 3);
+        assert_eq!(value["data"]["artifacts"].as_array().unwrap().len(), 4);
+        assert_eq!(value["data"]["artifacts"][3]["kind"], "txt");
+        assert_eq!(value["data"]["artifacts"][3]["path"], "report.txt");
     }
 
     #[test]

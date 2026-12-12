@@ -211,6 +211,98 @@ pub fn get_html(bugs: Vec<Bugs>, name: &String) -> Result<(), String> {
     Ok(())
 }
 
+/// Generate a deterministic UTF-8 text report for the supplied vulnerabilities.
+pub fn get_txt(bugs: &[Bugs], name: &str) -> Result<(), String> {
+    info!(
+        "Generating TXT report {}.txt with {} vulnerabilities",
+        name,
+        bugs.len()
+    );
+
+    fs::write(format!("{}.txt", name), build_txt_report(bugs))
+        .map_err(|e| format!("Failed to write TXT report {}.txt: {}", name, e))?;
+    info!("Generated TXT report {}.txt", name);
+    Ok(())
+}
+
+fn build_txt_report(bugs: &[Bugs]) -> String {
+    let mut report = format!(
+        "Отчет Карги\nBDUParser v{}\nНайдено уязвимостей: {}\n\n",
+        env!("CARGO_PKG_VERSION"),
+        bugs.len()
+    );
+
+    if bugs.is_empty() {
+        report.push_str("Уязвимости не найдены.\n");
+        return report;
+    }
+
+    for (index, bug) in bugs.iter().enumerate() {
+        report.push_str(&format!("{}. Уязвимость\n", index + 1));
+        txt_field(&mut report, "Компонент", &bug.component.name);
+        if let Some(version) = &bug.component.version {
+            txt_field(&mut report, "Версия компонента", version);
+        }
+        txt_field(&mut report, "Идентификатор уязвимости", &bug.vuln.id);
+
+        if let Some(name_vuln) = &bug.vuln.name_vuln {
+            txt_field(&mut report, "Наименование уязвимости", name_vuln);
+        }
+
+        let vulnerable_versions = format_vulnerable_versions(bug, str::to_string).join("; ");
+        if !vulnerable_versions.is_empty() {
+            txt_field(&mut report, "Уязвимые версии", &vulnerable_versions);
+        }
+
+        if let Some(severity) = &bug.vuln.severity {
+            txt_field(&mut report, "Уровень опасности", severity);
+        }
+        if let Some(cvss2) = &bug.vuln.cvss2 {
+            txt_field(&mut report, "CVSS 2", cvss2);
+        }
+        if let Some(cvss3) = &bug.vuln.cvss3 {
+            txt_field(&mut report, "CVSS 3", cvss3);
+        }
+        if let Some(description) = &bug.vuln.desc_vuln {
+            txt_field(&mut report, "Описание уязвимости", description);
+        }
+        if let Some(fix) = &bug.vuln.fix {
+            txt_field(&mut report, "Информация об устранении", fix);
+        }
+        if let Some(source_sites) = &bug.vuln.source_sites {
+            if source_sites.is_empty() {
+                txt_field(&mut report, "Информационные сайты", "Отсутствуют");
+            } else {
+                txt_field(&mut report, "Информационные сайты", &source_sites.join(", "));
+            }
+        }
+        report.push('\n');
+    }
+
+    report
+}
+
+fn txt_field(report: &mut String, label: &str, value: &str) {
+    report.push_str(label);
+    report.push_str(": ");
+    report.push_str(&escape_txt(value));
+    report.push('\n');
+}
+
+fn escape_txt(input: &str) -> String {
+    input.chars().fold(String::new(), |mut escaped, ch| {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            ch if ch.is_control() => escaped.push_str(&format!("\\u{{{:04X}}}", ch as u32)),
+            ch => escaped.push(ch),
+        }
+        escaped
+    })
+}
+
 struct TypstReportWorld {
     library: Prehashed<Library>,
     book: Prehashed<FontBook>,

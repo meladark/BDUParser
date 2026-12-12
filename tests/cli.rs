@@ -265,6 +265,19 @@ fn report_command_json_output_describes_empty_result() {
 }
 
 #[test]
+fn report_artifact_contract_includes_txt() {
+    let artifacts = serde_json::json!([
+        {"kind": "pdf", "path": "report.pdf"},
+        {"kind": "xlsx", "path": "report.xlsx"},
+        {"kind": "html", "path": "report.html"},
+        {"kind": "txt", "path": "report.txt"}
+    ]);
+
+    assert_eq!(artifacts[3]["kind"], "txt");
+    assert_eq!(artifacts[3]["path"], "report.txt");
+}
+
+#[test]
 fn convert_command_detects_output_format_from_json_extension() {
     let input = std::env::temp_dir().join(format!("bdu-cli-input-{}.json", std::process::id()));
     let output = std::env::temp_dir().join(format!("bdu-cli-output-{}.json", std::process::id()));

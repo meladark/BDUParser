@@ -5,6 +5,7 @@ mod test {
         bdu,
         get_excel,
         get_html,
+        get_txt,
         get_pdf_with_components,
         get_pdf_with_components_and_source,
         sbom5,
@@ -194,6 +195,55 @@ mod test {
         );
 
         fs::remove_file(report_path).expect("failed to delete xlsx report");
+    }
+
+    #[test]
+    fn test_txt_escapes_untrusted_fields_and_preserves_report_fields() {
+        let file_name = format!("txt-report-{}", std::process::id());
+        let report_path = format!("{}.txt", file_name);
+        let bug = Bugs {
+            component: sbom5::Component {
+                name: "openssl\nInjected record".to_string(),
+                version: Some("1.1.1".to_string()),
+                ..Default::default()
+            },
+            vuln: bdu::Component {
+                id: "BDU:2024-0001".to_string(),
+                name_vuln: Some("Тестовая уязвимость\tс табом".to_string()),
+                desc_vuln: Some("Описание\nс новой строкой".to_string()),
+                cvss2: Some("5.0".to_string()),
+                cvss3: Some("7.5".to_string()),
+                versions: vec![bdu::Version {
+                    name: "openssl\nInjected record".to_string(),
+                    from: Some("1.0.0".to_string()),
+                    to: Some("1.1.1".to_string()),
+                    inclusive: true,
+                    only: None,
+                }],
+                date: Some("2024-01-01".to_string()),
+                severity: Some("Высокий".to_string()),
+                exploit: Some("Да".to_string()),
+                fix: Some("Обновить пакет".to_string()),
+                source_sites: Some(vec!["https://example.com/advisory".to_string()]),
+                info: Some("Дополнительная информация".to_string()),
+                ..Default::default()
+            },
+        };
+
+        get_txt(&[bug], &file_name).expect("failed to create txt report");
+        let report = fs::read_to_string(&report_path).expect("failed to read txt report");
+
+        assert!(report.starts_with("Отчет Карги\nBDUParser v"));
+        assert!(report.contains("Компонент: openssl\\nInjected record\n"));
+        assert!(report.contains("Версия компонента: 1.1.1\n"));
+        assert!(report.contains("Наименование уязвимости: Тестовая уязвимость\\tс табом\n"));
+        assert!(report.contains("CVSS 2: 5.0\n"));
+        assert!(report.contains("CVSS 3: 7.5\n"));
+        assert!(report.contains("Описание уязвимости: Описание\\nс новой строкой\n"));
+        assert!(!report.lines().any(|line| line == "Injected record"));
+        assert!(report.is_char_boundary(report.len()));
+
+        fs::remove_file(report_path).expect("failed to delete txt report");
     }
 
     #[tokio::test]
