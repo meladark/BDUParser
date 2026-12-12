@@ -30,3 +30,13 @@ Round 1 verification:
 - `env -u CPPFLAGS cargo test --test storage_postgres` — passed; the ignored migration test remained excluded from the default run.
 - `rustfmt --edition 2024 tests/storage_postgres.rs` and `git diff --check` — passed.
 
+## Round 2 review fixes
+
+- Added relationship assertions that the migrated version range references `CVE-TEST-1` through `bdu_version_ranges.bdu_id` and retains the expected `demo` bounds and inclusive flag.
+- Added an SBOM relationship assertion that `bdu_sbom_components.document_id` equals the migrated `sbom_documents.id` for the expected `demo` component.
+
+Round 2 verification:
+
+- `env -u CPPFLAGS BDU_TEST_DATABASE_URL=postgresql://bdu:bdu@localhost:5438/bdu cargo test --test storage_postgres -- --ignored --nocapture` — passed against the running Docker PostgreSQL service.
+- `rustfmt --edition 2024 tests/storage_postgres.rs` and `git diff --check` — passed.
+

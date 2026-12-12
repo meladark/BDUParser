@@ -83,19 +83,21 @@ async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
     {
         return Err("migrated vulnerability values are incorrect".into());
     }
-    let (range_name, from, to, only, inclusive): (
+    let (range_bdu_id, range_name, from, to, only, inclusive): (
+        String,
         String,
         Option<String>,
         Option<String>,
         Option<String>,
         bool,
     ) = sqlx::query_as(
-        "SELECT name, from_version, to_version, only_version, inclusive FROM bdu_version_ranges",
+        "SELECT bdu_id, name, from_version, to_version, only_version, inclusive FROM bdu_version_ranges",
     )
     .fetch_one(&pool)
     .await?;
-    if (range_name, from, to, only, inclusive)
+    if (range_bdu_id, range_name, from, to, only, inclusive)
         != (
+            "CVE-TEST-1".to_owned(),
             "demo".to_owned(),
             Some("1.0.0".to_owned()),
             Some("2.0.0".to_owned()),
@@ -105,8 +107,8 @@ async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
     {
         return Err("migrated version range values are incorrect".into());
     }
-    let (content_hash, spec_version, source_bytes): (String, String, Vec<u8>) =
-        sqlx::query_as("SELECT content_hash, spec_version, source_bytes FROM sbom_documents")
+    let (document_id, content_hash, spec_version, source_bytes): (i64, String, String, Vec<u8>) =
+        sqlx::query_as("SELECT id, content_hash, spec_version, source_bytes FROM sbom_documents")
             .fetch_one(&pool)
             .await?;
     if content_hash != streebog_hash(LEGACY_SOURCE.as_bytes())
@@ -115,22 +117,29 @@ async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
     {
         return Err("migrated SBOM document values are incorrect".into());
     }
-    let (component_name, component_version, component_purl, component_raw): (
+    let (component_document_id, component_name, component_version, component_purl, component_raw): (
+        i64,
         String,
         Option<String>,
         Option<String>,
         String,
-    ) = sqlx::query_as("SELECT name, version, purl, raw_json FROM bdu_sbom_components")
-        .fetch_one(&pool)
-        .await?;
-    if (component_name, component_version, component_purl)
-        != (
-            "demo".to_owned(),
-            Some("1.0.0".to_owned()),
-            Some("pkg:generic/demo@1.0.0".to_owned()),
-        )
-        || serde_json::from_str::<serde_json::Value>(&component_raw)?
-            != serde_json::json!({"bom_ref":"pkg:generic/demo@1.0.0","group":null,"name":"demo","version":"1.0.0","purl":"pkg:generic/demo@1.0.0","raw":{"bom-ref":"pkg:generic/demo@1.0.0","name":"demo","version":"1.0.0","purl":"pkg:generic/demo@1.0.0"}})
+    ) = sqlx::query_as(
+        "SELECT document_id, name, version, purl, raw_json FROM bdu_sbom_components",
+    )
+    .fetch_one(&pool)
+    .await?;
+    if (
+        component_document_id,
+        component_name,
+        component_version,
+        component_purl,
+    ) != (
+        document_id,
+        "demo".to_owned(),
+        Some("1.0.0".to_owned()),
+        Some("pkg:generic/demo@1.0.0".to_owned()),
+    ) || serde_json::from_str::<serde_json::Value>(&component_raw)?
+        != serde_json::json!({"bom_ref":"pkg:generic/demo@1.0.0","group":null,"name":"demo","version":"1.0.0","purl":"pkg:generic/demo@1.0.0","raw":{"bom-ref":"pkg:generic/demo@1.0.0","name":"demo","version":"1.0.0","purl":"pkg:generic/demo@1.0.0"}})
     {
         return Err("migrated SBOM component values are incorrect".into());
     }
