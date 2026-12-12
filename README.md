@@ -75,7 +75,7 @@ bdu report bom.json --output-prefix report --output-mode json
 `summary`, `data` и `warnings`. В `scan.summary` доступны число находок,
 затронутых компонентов и распределение по severity; `update.data` содержит
 счётчики новых, обновлённых и неизменившихся записей; `report.data` содержит
-список созданных PDF, XLSX и HTML-файлов.
+список созданных PDF, XLSX, HTML и TXT-файлов.
 
 `convert` сохраняет CycloneDX-документ в `stdout` или в `--output` и пишет
 статус в `stderr`. Для JSON-статуса используется `--output-mode json`; `--quiet`
