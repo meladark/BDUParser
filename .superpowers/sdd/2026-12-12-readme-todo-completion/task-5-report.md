@@ -2,9 +2,10 @@
 
 ## Scope
 
-The committed Task 5 scope is the malformed XLSX optional-cell seam. The parser
-previously called `expect` for every column in every data row, so a valid workbook
-with omitted optional cells could panic.
+Task 5 covers malformed XLSX optional cells, report output-prefix parent creation,
+HTML/TXT escaping, partial report failures, and SQL-like component/BDU names.
+Parser commit `891dc21` fixed the XLSX panic; the follow-up commits cover the
+remaining report and SQLite audit seams.
 
 ## Findings and evidence
 
@@ -43,4 +44,25 @@ Fresh focused verification for this follow-up, all run with `env -u CPPFLAGS`:
 - `cargo test --lib test::test_html_escapes_untrusted_fields` — passed
 - `cargo test --lib storage::sqlite::tests::stores_sql_like_component_and_bdu_names_without_changing_schema` — passed
 - `cargo test --bin bdu report_error_retains_created_artifact_paths_in_order` — passed
+- `cargo test --test storage_sqlite` — 4 passed, 0 failed
+
+## Review round 1
+
+Added nested-prefix regressions for HTML, XLSX, and PDF using empty synthetic
+inputs; TXT coverage remains in `test_txt_report_creates_parent_directories`.
+The HTML regression now checks escaped source URL attributes and the
+vulnerability-ID-derived `href`, while asserting raw injected markup is absent.
+The SQL-like SQLite regression now queries all four affected tables and verifies
+their row counts remain `(bdu_vulnerabilities: 1, bdu_version_ranges: 1,
+sbom_documents: 1, sbom_components: 3)`.
+
+Fresh focused checks, all run with `env -u CPPFLAGS`, passed:
+
+- `cargo test --lib test::test_html_escapes_untrusted_fields` — 1 passed
+- `cargo test --lib test::test_html_report_creates_parent_directories` — 1 passed
+- `cargo test --lib test::test_excel_report_creates_parent_directories` — 1 passed
+- `cargo test --lib test::test_pdf_report_creates_parent_directories` — 1 passed
+- `cargo test --lib test::test_txt_report_creates_parent_directories` — 1 passed
+- `cargo test --lib bdu::tests::xlsx_parser_tolerates_missing_optional_cells` — 1 passed
+- `cargo test --lib storage::sqlite::tests::stores_sql_like_component_and_bdu_names_without_changing_schema` — 1 passed
 - `cargo test --test storage_sqlite` — 4 passed, 0 failed

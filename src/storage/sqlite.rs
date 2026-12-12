@@ -454,6 +454,13 @@ mod tests {
         assert_eq!(bugs.len(), 1);
         assert_eq!(bugs[0].component.name, malicious_name);
         assert_eq!(storage.sbom_document_count().await.unwrap(), 1);
+        let table_counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM bdu_vulnerabilities), (SELECT COUNT(*) FROM bdu_version_ranges), (SELECT COUNT(*) FROM sbom_documents), (SELECT COUNT(*) FROM sbom_components)",
+        )
+        .fetch_one(&storage.pool)
+        .await
+        .unwrap();
+        assert_eq!(table_counts, (1, 1, 1, 3));
         assert_eq!(storage.upsert_bdu(&[]).await.unwrap(), 0);
 
         drop(storage);

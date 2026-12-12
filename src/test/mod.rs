@@ -271,8 +271,16 @@ mod test {
         assert!(report.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
         assert!(report.contains("&lt;img src=x onerror=alert(1)&gt;"));
         assert!(report.contains("description &amp; details"));
+        assert!(report.contains(
+            "href=\"https://bdu.fstec.ru/vul/2026-0001&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""
+        ));
+        assert!(report.contains(
+            "href=\"https://example.test/?q=&quot;x&quot;&amp;next=&lt;bad&gt;\""
+        ));
         assert!(!report.contains("<script>alert"));
         assert!(!report.contains("<img src=x"));
+        assert!(!report.contains("href=\"https://bdu.fstec.ru/vul/2026-0001\"><script"));
+        assert!(!report.contains(r#"href="https://example.test/?q="x"&next=<bad>"#));
         fs::remove_file(report_path).expect("failed to delete html report");
     }
 
@@ -286,6 +294,45 @@ mod test {
         get_txt(&[], file_name.to_str().unwrap()).expect("failed to create nested txt report");
         assert!(report_path.exists());
         fs::remove_dir_all(directory).expect("failed to delete nested report directory");
+    }
+
+    #[test]
+    fn test_html_report_creates_parent_directories() {
+        let directory = env::temp_dir().join(format!("bdu-html-parent-{}", std::process::id()));
+        let file_name = directory.join("nested/report");
+        let report_path = file_name.with_extension("html");
+        let _ = fs::remove_dir_all(&directory);
+        let file_name = file_name.to_string_lossy().into_owned();
+
+        get_html(Vec::new(), &file_name).expect("failed to create nested html report");
+        assert!(report_path.exists());
+        fs::remove_dir_all(directory).expect("failed to delete nested html report directory");
+    }
+
+    #[test]
+    fn test_excel_report_creates_parent_directories() {
+        let directory = env::temp_dir().join(format!("bdu-xlsx-parent-{}", std::process::id()));
+        let file_name = directory.join("nested/report");
+        let report_path = file_name.with_extension("xlsx");
+        let _ = fs::remove_dir_all(&directory);
+
+        get_excel(Vec::new(), &file_name.to_string_lossy().into_owned())
+            .expect("failed to create nested xlsx report");
+        assert!(report_path.exists());
+        fs::remove_dir_all(directory).expect("failed to delete nested xlsx report directory");
+    }
+
+    #[test]
+    fn test_pdf_report_creates_parent_directories() {
+        let directory = env::temp_dir().join(format!("bdu-pdf-parent-{}", std::process::id()));
+        let file_name = directory.join("nested/report");
+        let report_path = file_name.with_extension("pdf");
+        let _ = fs::remove_dir_all(&directory);
+
+        get_pdf_with_components(Vec::new(), Vec::new(), &file_name.to_string_lossy().into_owned())
+            .expect("failed to create nested pdf report");
+        assert!(report_path.exists());
+        fs::remove_dir_all(directory).expect("failed to delete nested pdf report directory");
     }
 
     #[tokio::test]
