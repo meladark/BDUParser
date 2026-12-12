@@ -3,6 +3,7 @@ use log::info;
 use serde_derive::Deserialize;
 use serde_derive::Serialize;
 
+use rayon::prelude::*;
 use regex::Regex;
 use std::path::PathBuf;
 
@@ -91,7 +92,10 @@ pub struct Platform {
 
 #[cfg(test)]
 mod tests {
-    use super::{Version, parse_version_ranges};
+    use calamine::{Reader, Xlsx, open_workbook};
+    use rust_xlsxwriter::Workbook;
+
+    use super::{Version, parse_version_ranges, xlsx_parser};
 
     fn version(
         from: Option<&str>,
@@ -177,6 +181,44 @@ mod tests {
     fn rejects_inclusive_marker_without_a_range_bound() {
         assert!(parse_version_ranges("2.0 включительно (Product)").is_empty());
     }
+
+    #[test]
+    fn xlsx_parser_preserves_source_row_order() {
+        let temp_dir = tempdir::TempDir::new("bdu-order-test").unwrap();
+        let path = temp_dir.path().join("input.xlsx");
+        let mut source = Workbook::new();
+        let worksheet = source.add_worksheet();
+        for row in 0..6 {
+            for column in 0..30 {
+                let value = if row < 3 {
+                    "header".to_string()
+                } else {
+                    format!("row-{row}-column-{column}")
+                };
+                worksheet.write_string(row, column, &value).unwrap();
+            }
+        }
+        source.save(&path).unwrap();
+
+        let mut workbook: Xlsx<_> = open_workbook(&path).unwrap();
+        let range = workbook.worksheet_range("Sheet1").unwrap();
+        let expected = (3..range.get_size().0)
+            .map(|row| {
+                range
+                    .get_value((row.try_into().unwrap(), 0))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+
+        let actual = xlsx_parser(&path, &"Sheet1".to_string())
+            .unwrap()
+            .into_iter()
+            .map(|component| component.id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(actual, expected);
+    }
 }
 
 /// Parses the comma-separated version range cells used by the BDU workbook.
@@ -260,12 +302,11 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
     let result = workbook.worksheet_range(sheet_name);
     match result {
         Ok(range) => {
-            let mut bdu_components: Vec<Component> = Vec::new();
             let total_rows = range.get_size().0.saturating_sub(3);
-            let mut last_logged_progress = 0;
             info!("Starting XLSX parsing: {} data rows detected", total_rows);
-            for hight in 3..range.get_size().0 {
-                bdu_components.push({
+            let bdu_components: Vec<Component> = (3..range.get_size().0)
+                .into_par_iter()
+                .map(|hight| {
                     let com = Component {
                         id: range
                             .get_value((hight.try_into().unwrap(), (0).try_into().unwrap()))
@@ -644,20 +685,8 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                         },
                     };
                     com
-                });
-
-                if total_rows > 0 {
-                    let processed_rows = hight - 2;
-                    let progress = (processed_rows * 100) / total_rows;
-                    if progress >= last_logged_progress + 5 || processed_rows == total_rows {
-                        info!(
-                            "XLSX parsing progress: {}% ({}/{})",
-                            progress, processed_rows, total_rows
-                        );
-                        last_logged_progress = progress;
-                    }
-                }
-            }
+                })
+                .collect();
             info!(
                 "Parsed {} BDU components from sheet '{}'",
                 bdu_components.len(),
