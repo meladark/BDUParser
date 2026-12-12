@@ -172,6 +172,11 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn rejects_inclusive_marker_without_a_range_bound() {
+        assert!(parse_version_ranges("2.0 включительно (Product)").is_empty());
+    }
 }
 
 /// Parses the comma-separated version range cells used by the BDU workbook.
@@ -226,7 +231,11 @@ fn parse_version_range(value: &str) -> Option<Version> {
         });
     }
 
-    if range.is_empty() || range.contains("от ") || range.contains("до ") {
+    if range.is_empty()
+        || range.contains("от ")
+        || range.contains("до ")
+        || range.contains("включительно")
+    {
         return None;
     }
     Some(Version {

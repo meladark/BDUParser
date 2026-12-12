@@ -27,3 +27,9 @@ The repository environment sets `CPPFLAGS` to an include directory, which causes
 ## Deviations
 
 No implementation deviation from the brief. Tests use literal strings from the two specified workbook rows and do not parse the 130MB workbook.
+
+## Fix round 1
+
+The focused regression test `rejects_inclusive_marker_without_a_range_bound` first failed against the committed parser: `env -u CPPFLAGS cargo test bdu::tests::rejects_inclusive_marker_without_a_range_bound --lib` reported **1 failed, 0 passed**, because the exact-value branch accepted `2.0 включительно` as `only`.
+
+The minimal fix rejects `включительно` in the exact-value branch. The same focused command after the fix reported **1 passed, 0 failed** (`14 filtered out`). No broad suite or XLSX dataset refresh was run.
