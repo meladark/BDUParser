@@ -240,6 +240,8 @@ mod test {
         assert!(report.contains("CVSS 2: 5.0\n"));
         assert!(report.contains("CVSS 3: 7.5\n"));
         assert!(report.contains("Описание уязвимости: Описание\\nс новой строкой\n"));
+        assert!(report.contains("Информация об устранении: Обновить пакет\n"));
+        assert!(report.contains("Информационные сайты: https://example.com/advisory\n"));
         assert!(!report.lines().any(|line| line == "Injected record"));
         assert!(report.is_char_boundary(report.len()));
 
