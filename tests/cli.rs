@@ -315,12 +315,11 @@ fn report_artifact_contract_includes_txt() {
 }
 
 #[tokio::test]
-async fn report_command_creates_txt_and_lists_it_in_json() {
+async fn report_command_runs_all_workers_in_canonical_artifact_order() {
     let suffix = format!("{}-{}", std::process::id(), "report-txt");
     let database = std::env::temp_dir().join(format!("bdu-cli-{suffix}.sqlite"));
     let sbom = std::env::temp_dir().join(format!("bdu-cli-{suffix}.json"));
     let output_prefix = std::env::temp_dir().join(format!("bdu-cli-{suffix}-report"));
-    let txt_path = output_prefix.with_extension("txt");
     std::fs::write(
         &sbom,
         br#"{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"type":"library","name":"openssl","version":"1.1.1"}]}"#,
@@ -346,16 +345,34 @@ async fn report_command_creates_txt_and_lists_it_in_json() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["summary"]["vulnerabilities"], 1);
-    assert!(value["data"]["artifacts"]
-        .as_array()
+    let expected_artifacts = [
+        ("pdf", output_prefix.with_extension("pdf")),
+        ("xlsx", output_prefix.with_extension("xlsx")),
+        ("html", output_prefix.with_extension("html")),
+        ("txt", output_prefix.with_extension("txt")),
+    ];
+    let artifacts = value["data"]["artifacts"].as_array().unwrap();
+    assert_eq!(artifacts.len(), expected_artifacts.len());
+    for ((expected_kind, expected_path), artifact) in expected_artifacts.iter().zip(artifacts) {
+        assert_eq!(artifact["kind"], *expected_kind);
+        assert_eq!(artifact["path"], expected_path.to_string_lossy().as_ref());
+        assert!(expected_path.exists(), "worker did not create {expected_kind}");
+    }
+
+    assert!(std::fs::read(expected_artifacts[0].1.as_path())
         .unwrap()
-        .iter()
-        .any(|artifact| artifact["kind"] == "txt" && artifact["path"] == txt_path.to_string_lossy().as_ref()));
-    let report = std::fs::read_to_string(&txt_path).unwrap();
-    assert!(report.contains("Идентификатор уязвимости: BDU:2024-0001"));
-    assert!(report.contains("Описание уязвимости: Synthetic description"));
-    assert!(report.contains("Информация об устранении: Upgrade openssl"));
-    assert!(report.contains("Информационные сайты: https://example.com/advisory"));
+        .starts_with(b"%PDF"));
+    assert!(std::fs::read(expected_artifacts[1].1.as_path())
+        .unwrap()
+        .starts_with(b"PK"));
+    let html_report = std::fs::read_to_string(&expected_artifacts[2].1).unwrap();
+    assert!(html_report.contains("BDU:2024-0001"));
+    assert!(html_report.contains("Synthetic description"));
+    let txt_report = std::fs::read_to_string(&expected_artifacts[3].1).unwrap();
+    assert!(txt_report.contains("Идентификатор уязвимости: BDU:2024-0001"));
+    assert!(txt_report.contains("Описание уязвимости: Synthetic description"));
+    assert!(txt_report.contains("Информация об устранении: Upgrade openssl"));
+    assert!(txt_report.contains("Информационные сайты: https://example.com/advisory"));
 
     for path in [
         database,
@@ -363,7 +380,7 @@ async fn report_command_creates_txt_and_lists_it_in_json() {
         output_prefix.with_extension("pdf"),
         output_prefix.with_extension("xlsx"),
         output_prefix.with_extension("html"),
-        txt_path,
+        output_prefix.with_extension("txt"),
     ] {
         let _ = std::fs::remove_file(path);
     }

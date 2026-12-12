@@ -24,3 +24,10 @@
 
 - The local environment has `CPPFLAGS=/opt/homebrew/opt/llvm/include`, which breaks the `psm` build script. Verification commands were run with `CPPFLAGS` unset.
 - PostgreSQL integration tests were not runnable locally because no database service was available. No PostgreSQL or DB-write code was changed.
+
+## Fix round 1
+
+- Strengthened `tests/cli.rs::report_command_runs_all_workers_in_canonical_artifact_order` to exercise the real non-empty CLI report command and assert the exact PDF/XLSX/HTML/TXT artifact order, existence, and representative content from every generated file.
+- Ran `env -u CPPFLAGS cargo test --test cli report_command_runs_all_workers_in_canonical_artifact_order -- --exact --nocapture`: 1 passed.
+- Ran `env -u CPPFLAGS make ffi-go-test` after the report changes. Native FFI build passed; SQLite report test passed, while the PostgreSQL-backed `TestGenerateReportsViaFFI` failed after a 30-second connection timeout because PostgreSQL was unavailable.
+- Ran the focused equivalent `go test -run TestGenerateReportsWithSQLiteDatabase -v`: 1 passed.
