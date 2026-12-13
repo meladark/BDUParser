@@ -4,6 +4,8 @@
 	ffi-go-test ffi-test ffi-tools ffi-package \
 	docker-test-image docker-test docker-test-typst docker-test-ffi-typst help
 
+.DEFAULT_GOAL := build_env
+
 NATIVE_RUST_TARGET := aarch64-apple-darwin
 LINUX_AMD64_RUST_TARGET := x86_64-unknown-linux-gnu
 FFI_MANIFEST := ffi/Cargo.toml
