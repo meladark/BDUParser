@@ -3,6 +3,7 @@ use log::info;
 use serde_derive::Deserialize;
 use serde_derive::Serialize;
 
+use rayon::prelude::*;
 use regex::Regex;
 use std::path::PathBuf;
 
@@ -89,6 +90,224 @@ pub struct Platform {
     pub version: Option<String>,
 }
 
+#[cfg(test)]
+mod tests {
+    use calamine::{Reader, Xlsx, open_workbook};
+    use rust_xlsxwriter::Workbook;
+
+    use super::{Version, parse_version_ranges, xlsx_parser};
+
+    fn version(
+        from: Option<&str>,
+        to: Option<&str>,
+        only: Option<&str>,
+        inclusive: bool,
+        name: &str,
+    ) -> Version {
+        Version {
+            from: from.map(str::to_string),
+            to: to.map(str::to_string),
+            only: only.map(str::to_string),
+            inclusive,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn parses_all_supported_range_forms_in_source_order() {
+        let input = "от 1.0.0 до 2.0.0 включительно (First), от 3 до 4 (Second), до 5 (Third), до 6 включительно (Fourth), 7.0 (Fifth)";
+
+        assert_eq!(
+            parse_version_ranges(input),
+            vec![
+                version(Some("1.0.0"), Some("2.0.0"), None, true, "First"),
+                version(Some("3"), Some("4"), None, false, "Second"),
+                version(None, Some("5"), None, false, "Third"),
+                version(None, Some("6"), None, true, "Fourth"),
+                version(None, None, Some("7.0"), false, "Fifth"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_known_bdu_records() {
+        assert_eq!(
+            parse_version_ranges("от 45.0.0 до 48.0.0 (Expo Software Development Kit (SDK))"),
+            vec![version(
+                Some("45.0.0"),
+                Some("48.0.0"),
+                None,
+                false,
+                "Expo Software Development Kit (SDK)",
+            )]
+        );
+
+        assert_eq!(
+            parse_version_ranges("от 10 до 10.15.2.2 (TelePresence Collaboration Endpoint (CE)), от 9 до 9.15.13.0 (TelePresence Collaboration Endpoint (CE)), до 10.15.1 (RoomOS)"),
+            vec![
+                version(
+                    Some("10"),
+                    Some("10.15.2.2"),
+                    None,
+                    false,
+                    "TelePresence Collaboration Endpoint (CE)",
+                ),
+                version(
+                    Some("9"),
+                    Some("9.15.13.0"),
+                    None,
+                    false,
+                    "TelePresence Collaboration Endpoint (CE)",
+                ),
+                version(None, Some("10.15.1"), None, false, "RoomOS"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_malformed_ranges_without_reordering_valid_ranges() {
+        let input = "от 1 до (Missing upper), malformed, до 2 (Valid),  (Missing name), от 3 до 4 (Also valid)";
+
+        assert_eq!(
+            parse_version_ranges(input),
+            vec![
+                version(None, Some("2"), None, false, "Valid"),
+                version(Some("3"), Some("4"), None, false, "Also valid"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_inclusive_marker_without_a_range_bound() {
+        assert!(parse_version_ranges("2.0 включительно (Product)").is_empty());
+    }
+
+    #[test]
+    fn xlsx_parser_preserves_source_row_order() {
+        let temp_dir = tempdir::TempDir::new("bdu-order-test").unwrap();
+        let path = temp_dir.path().join("input.xlsx");
+        let mut source = Workbook::new();
+        let worksheet = source.add_worksheet();
+        for row in 0..6 {
+            for column in 0..30 {
+                let value = if row < 3 {
+                    "header".to_string()
+                } else {
+                    format!("row-{row}-column-{column}")
+                };
+                worksheet.write_string(row, column, &value).unwrap();
+            }
+        }
+        source.save(&path).unwrap();
+
+        let mut workbook: Xlsx<_> = open_workbook(&path).unwrap();
+        let range = workbook.worksheet_range("Sheet1").unwrap();
+        let expected = (3..range.get_size().0)
+            .map(|row| {
+                range
+                    .get_value((row.try_into().unwrap(), 0))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+
+        let actual = xlsx_parser(&path, &"Sheet1".to_string())
+            .unwrap()
+            .into_iter()
+            .map(|component| component.id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn xlsx_parser_tolerates_missing_optional_cells() {
+        let temp_dir = tempdir::TempDir::new("bdu-optional-cell-test").unwrap();
+        let path = temp_dir.path().join("input.xlsx");
+        let mut source = Workbook::new();
+        let worksheet = source.add_worksheet();
+        worksheet.write_string(0, 0, "id").unwrap();
+        worksheet.write_string(1, 0, "name").unwrap();
+        worksheet.write_string(2, 0, "description").unwrap();
+        worksheet.write_string(3, 0, "BDU:2026-0001").unwrap();
+        source.save(&path).unwrap();
+
+        let parsed = std::panic::catch_unwind(|| xlsx_parser(&path, &"Sheet1".to_string()));
+        assert!(parsed.is_ok(), "missing optional cells must not panic");
+        let components = parsed.unwrap().unwrap();
+        assert_eq!(components.len(), 1);
+        assert_eq!(components[0].id, "BDU:2026-0001");
+    }
+}
+
+/// Parses the comma-separated version range cells used by the BDU workbook.
+pub(crate) fn parse_version_ranges(cell: &str) -> Vec<Version> {
+    cell.split(", ")
+        .filter_map(parse_version_range)
+        .collect()
+}
+
+fn parse_version_range(value: &str) -> Option<Version> {
+    let value = value.trim();
+    let name_start = value.find(" (")?;
+    if !value.ends_with(')') {
+        return None;
+    }
+
+    let name = value[name_start + 2..value.len() - 1].trim();
+    if name.is_empty() {
+        return None;
+    }
+    let range = value[..name_start].trim();
+
+    if let Some(bounds) = range.strip_prefix("от ") {
+        let (from, to) = bounds.split_once(" до ")?;
+        let inclusive = to.strip_suffix(" включительно").is_some();
+        let to = to.strip_suffix(" включительно").unwrap_or(to).trim();
+        let from = from.trim();
+        if from.is_empty() || to.is_empty() {
+            return None;
+        }
+        return Some(Version {
+            from: Some(from.to_string()),
+            to: Some(to.to_string()),
+            only: None,
+            inclusive,
+            name: name.to_string(),
+        });
+    }
+
+    if let Some(to) = range.strip_prefix("до ") {
+        let inclusive = to.strip_suffix(" включительно").is_some();
+        let to = to.strip_suffix(" включительно").unwrap_or(to).trim();
+        if to.is_empty() {
+            return None;
+        }
+        return Some(Version {
+            from: None,
+            to: Some(to.to_string()),
+            only: None,
+            inclusive,
+            name: name.to_string(),
+        });
+    }
+
+    if range.is_empty()
+        || range.contains("от ")
+        || range.contains("до ")
+        || range.contains("включительно")
+    {
+        return None;
+    }
+    Some(Version {
+        from: None,
+        to: None,
+        only: Some(range.to_string()),
+        inclusive: false,
+        name: name.to_string(),
+    })
+}
+
 #[allow(dead_code)]
 pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> {
     info!("Parsing BDU XLSX sheet '{}' from {:?}", sheet_name, pt);
@@ -102,23 +321,20 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
     let result = workbook.worksheet_range(sheet_name);
     match result {
         Ok(range) => {
-            let mut bdu_components: Vec<Component> = Vec::new();
             let total_rows = range.get_size().0.saturating_sub(3);
-            let mut last_logged_progress = 0;
             info!("Starting XLSX parsing: {} data rows detected", total_rows);
-            for hight in 3..range.get_size().0 {
-                bdu_components.push({
+            let bdu_components: Vec<Component> = (3..range.get_size().0)
+                .into_par_iter()
+                .map(|hight| {
                     let com = Component {
                         id: range
                             .get_value((hight.try_into().unwrap(), (0).try_into().unwrap()))
-                            .expect("Not id")
-                            .to_string(),
+                            .map(ToString::to_string).unwrap_or_default(),
                         name_vuln: {
                             let ret = Some(
                                 range
                                     .get_value((hight.try_into().unwrap(), (1).try_into().unwrap()))
-                                    .expect("Not name_vuln")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -129,8 +345,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                             let ret = Some(
                                 range
                                     .get_value((hight.try_into().unwrap(), (2).try_into().unwrap()))
-                                    .expect("desc_vuln")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -141,8 +356,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                             let ret: Option<Vec<String>> = Some(
                                 range
                                     .get_value((hight.try_into().unwrap(), (3).try_into().unwrap()))
-                                    .expect("vendor")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(&str::to_string)
                                     .filter(|x| x != "")
@@ -157,8 +371,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                             let ret: Option<Vec<String>> = Some(
                                 range
                                     .get_value((hight.try_into().unwrap(), (4).try_into().unwrap()))
-                                    .expect("name")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(&str::to_string)
                                     .filter(|x| x != "")
@@ -172,122 +385,21 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                         v_test: Some(
                             range
                                 .get_value((hight.try_into().unwrap(), (5).try_into().unwrap()))
-                                .expect("version")
-                                .to_string()
+                                .map(ToString::to_string).unwrap_or_default()
                                 .split(", ")
                                 .map(&str::to_string)
                                 .collect()
                         ),
-                        versions: {
-                            let mut ret: Vec<Version> = Vec::new();
-                            // TODO: добавить нормальные формы для всех полей
-                            let re = Regex::new(
-                                r"^до (?<to_4>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) включительно \((?<name_5>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$|^от (?<from_1>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) до (?<to_1>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) включительно \((?<name_2>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$|^от (?<from_2>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) до (?<to_2>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) \((?<name_3>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$|^до (?<to_3>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) \((?<name_4>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$|(?<only>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*) \((?<name_1>[[[:alnum:]][[:punct:]][[:blank:]][а-яА-Яё«»№-]]*)\)$"
-                            ).unwrap();
-                            for version in range
+                        versions: parse_version_ranges(
+                            &range
                                 .get_value((hight.try_into().unwrap(), (5).try_into().unwrap()))
-                                .expect("version")
-                                .to_string()
-                                .split(", ")
-                                .map(&str::to_string)
-                                .into_iter() {
-                                let Some(caps) = re.captures(&version) else {
-                                    continue;
-                                };
-                                ret.push(Version {
-                                    from: {
-                                        let mut ret = "".to_string();
-                                        let names = ["from_1", "from_2"];
-                                        for name in names {
-                                            let c = caps
-                                                .name(name)
-                                                .map_or("", |m| m.as_str())
-                                                .to_string();
-                                            if c != "" {
-                                                ret = c;
-                                            }
-                                        }
-                                        if ret != "".to_string() {
-                                            Some(ret)
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                    to: {
-                                        let mut ret = "".to_string();
-                                        let names = ["to_1", "to_2", "to_3", "to_4"];
-                                        for name in names {
-                                            let c = caps
-                                                .name(name)
-                                                .map_or("", |m| m.as_str())
-                                                .to_string();
-                                            if c != "" {
-                                                ret = c;
-                                            }
-                                        }
-                                        if ret != "".to_string() {
-                                            Some(ret)
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                    only: {
-                                        let ret = caps
-                                            .name("only")
-                                            .map_or("", |m| m.as_str())
-                                            .to_string();
-                                        if ret != "".to_string() {
-                                            Some(ret)
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                    inclusive: {
-                                        if
-                                            caps
-                                                .name("to_1")
-                                                .map_or("", |m| m.as_str())
-                                                .to_string() != "" ||
-                                            caps
-                                                .name("to_4")
-                                                .map_or("", |m| m.as_str())
-                                                .to_string() != ""
-                                        {
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    },
-                                    name: {
-                                        let mut ret = "".to_string();
-                                        let names = [
-                                            "name_1",
-                                            "name_2",
-                                            "name_3",
-                                            "name_4",
-                                            "name_5",
-                                        ];
-                                        for name in names {
-                                            let c = caps
-                                                .name(name)
-                                                .map_or("", |m| m.as_str())
-                                                .to_string();
-                                            if c != "" {
-                                                ret = c;
-                                            }
-                                        }
-                                        ret
-                                    },
-                                });
-                            }
-                            ret
-                        },
+                                .map(ToString::to_string).unwrap_or_default(),
+                        ),
                         software_types: {
                             let ret: Option<Vec<String>> = Some(
                                 range
                                     .get_value((hight.try_into().unwrap(), (6).try_into().unwrap()))
-                                    .expect("type_field")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(&str::to_string)
                                     .filter(|x| x != "")
@@ -301,8 +413,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                         v_platforms: Some(
                             range
                                 .get_value((hight.try_into().unwrap(), (7).try_into().unwrap()))
-                                .expect("platform")
-                                .to_string()
+                                .map(ToString::to_string).unwrap_or_default()
                                 .split(", ")
                                 .map(&str::to_string)
                                 .collect()
@@ -315,8 +426,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                 ).unwrap();
                                 for platform in range
                                     .get_value((hight.try_into().unwrap(), (7).try_into().unwrap()))
-                                    .expect("platform")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(&str::to_string)
                                     .into_iter() {
@@ -349,8 +459,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                             let ret = Some(
                                 range
                                     .get_value((hight.try_into().unwrap(), (8).try_into().unwrap()))
-                                    .expect("class_vuln")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -361,8 +470,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                             let ret = Some(
                                 range
                                     .get_value((hight.try_into().unwrap(), (9).try_into().unwrap()))
-                                    .expect("date")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -376,8 +484,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (10).try_into().unwrap(),
                                     ))
-                                    .expect("cvss2")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -391,8 +498,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (11).try_into().unwrap(),
                                     ))
-                                    .expect("cvss3")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -406,8 +512,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (13).try_into().unwrap(),
                                     ))
-                                    .expect("severity")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -421,8 +526,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (14).try_into().unwrap(),
                                     ))
-                                    .expect("possible_fix")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -436,8 +540,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (15).try_into().unwrap(),
                                     ))
-                                    .expect("status_vuln")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -451,8 +554,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (16).try_into().unwrap(),
                                     ))
-                                    .expect("exploit")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -466,8 +568,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (17).try_into().unwrap(),
                                     ))
-                                    .expect("fix")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -481,8 +582,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (18).try_into().unwrap(),
                                     ))
-                                    .expect("source_sites")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                                     .split("\n")
                                     .map(str::to_string)
                                     .filter(|x| x != "")
@@ -500,8 +600,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (19).try_into().unwrap(),
                                     ))
-                                    .expect("id_another_system")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(str::to_string)
                                     .filter(|x| x != "")
@@ -519,8 +618,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (20).try_into().unwrap(),
                                     ))
-                                    .expect("info")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match ret {
                                 Some(r) => if r != "".to_string() { Some(r) } else { None }
@@ -534,8 +632,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         hight.try_into().unwrap(),
                                         (21).try_into().unwrap(),
                                     ))
-                                    .expect("conn_is")
-                                    .to_string()
+                                    .map(ToString::to_string).unwrap_or_default()
                             );
                             match result {
                                 Some(r) => if r == "Да".to_string() { Some(1) } else { Some(0) }
@@ -550,8 +647,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                             hight.try_into().unwrap(),
                                             (28).try_into().unwrap(),
                                         ))
-                                        .expect("cwe info")
-                                        .to_string()
+                                        .map(ToString::to_string).unwrap_or_default()
                                         .split(", ")
                                         .map(str::to_string)
                                         .filter(|x| x != "")
@@ -569,8 +665,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                             hight.try_into().unwrap(),
                                             (29).try_into().unwrap(),
                                         ))
-                                        .expect("cwe id")
-                                        .to_string()
+                                        .map(ToString::to_string).unwrap_or_default()
                                         .split(", ")
                                         .map(str::to_string)
                                         .filter(|x| x != "")
@@ -584,20 +679,8 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                         },
                     };
                     com
-                });
-
-                if total_rows > 0 {
-                    let processed_rows = hight - 2;
-                    let progress = (processed_rows * 100) / total_rows;
-                    if progress >= last_logged_progress + 5 || processed_rows == total_rows {
-                        info!(
-                            "XLSX parsing progress: {}% ({}/{})",
-                            progress, processed_rows, total_rows
-                        );
-                        last_logged_progress = progress;
-                    }
-                }
-            }
+                })
+                .collect();
             info!(
                 "Parsed {} BDU components from sheet '{}'",
                 bdu_components.len(),

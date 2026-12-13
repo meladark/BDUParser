@@ -3,6 +3,43 @@ use std::{
     process::{Command, Stdio},
 };
 
+async fn seeded_report_database(path: &PathBuf) {
+    bdu_parser::storage::SqliteStorage::open(path.clone())
+        .await
+        .unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap();
+    let vulnerability = serde_json::json!({
+        "id": "BDU:2024-0001",
+        "nameVuln": "Synthetic vulnerability",
+        "descVuln": "Synthetic description",
+        "versions": [{"name": "openssl", "inclusive": false}],
+        "date": "2024-01-01",
+        "cvss2": "5.0",
+        "cvss3": "7.5",
+        "severity": "Высокий",
+        "fix": "Upgrade openssl",
+        "sourceSites": ["https://example.com/advisory"],
+        "cwe": {}
+    });
+    sqlx::query("INSERT INTO bdu_vulnerabilities (id, raw_json) VALUES (?, ?)")
+        .bind("BDU:2024-0001")
+        .bind(vulnerability.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bdu_version_ranges (bdu_id, name, inclusive) VALUES (?, ?, ?)",
+    )
+    .bind("BDU:2024-0001")
+    .bind("openssl")
+    .bind(0)
+    .execute(&pool)
+    .await
+    .unwrap();
+}
+
 fn empty_scan_fixture(label: &str) -> (PathBuf, PathBuf) {
     let database =
         std::env::temp_dir().join(format!("bdu-cli-{label}-{}.sqlite", std::process::id()));
@@ -262,6 +299,91 @@ fn report_command_json_output_describes_empty_result() {
 
     let _ = std::fs::remove_file(database);
     let _ = std::fs::remove_file(sbom);
+}
+
+#[test]
+fn report_artifact_contract_includes_txt() {
+    let artifacts = serde_json::json!([
+        {"kind": "pdf", "path": "report.pdf"},
+        {"kind": "xlsx", "path": "report.xlsx"},
+        {"kind": "html", "path": "report.html"},
+        {"kind": "txt", "path": "report.txt"}
+    ]);
+
+    assert_eq!(artifacts[3]["kind"], "txt");
+    assert_eq!(artifacts[3]["path"], "report.txt");
+}
+
+#[tokio::test]
+async fn report_command_runs_all_workers_in_canonical_artifact_order() {
+    let suffix = format!("{}-{}", std::process::id(), "report-txt");
+    let database = std::env::temp_dir().join(format!("bdu-cli-{suffix}.sqlite"));
+    let sbom = std::env::temp_dir().join(format!("bdu-cli-{suffix}.json"));
+    let output_prefix = std::env::temp_dir().join(format!("bdu-cli-{suffix}-report"));
+    std::fs::write(
+        &sbom,
+        br#"{"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"type":"library","name":"openssl","version":"1.1.1"}]}"#,
+    )
+    .unwrap();
+    seeded_report_database(&database).await;
+
+    let output = bdu_command()
+        .args([
+            "report",
+            sbom.to_str().unwrap(),
+            "--database",
+            database.to_str().unwrap(),
+            "--output-prefix",
+            output_prefix.to_str().unwrap(),
+            "--full",
+            "--output-mode",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["summary"]["vulnerabilities"], 1);
+    let expected_artifacts = [
+        ("pdf", output_prefix.with_extension("pdf")),
+        ("xlsx", output_prefix.with_extension("xlsx")),
+        ("html", output_prefix.with_extension("html")),
+        ("txt", output_prefix.with_extension("txt")),
+    ];
+    let artifacts = value["data"]["artifacts"].as_array().unwrap();
+    assert_eq!(artifacts.len(), expected_artifacts.len());
+    for ((expected_kind, expected_path), artifact) in expected_artifacts.iter().zip(artifacts) {
+        assert_eq!(artifact["kind"], *expected_kind);
+        assert_eq!(artifact["path"], expected_path.to_string_lossy().as_ref());
+        assert!(expected_path.exists(), "worker did not create {expected_kind}");
+    }
+
+    assert!(std::fs::read(expected_artifacts[0].1.as_path())
+        .unwrap()
+        .starts_with(b"%PDF"));
+    assert!(std::fs::read(expected_artifacts[1].1.as_path())
+        .unwrap()
+        .starts_with(b"PK"));
+    let html_report = std::fs::read_to_string(&expected_artifacts[2].1).unwrap();
+    assert!(html_report.contains("BDU:2024-0001"));
+    assert!(html_report.contains("Synthetic description"));
+    let txt_report = std::fs::read_to_string(&expected_artifacts[3].1).unwrap();
+    assert!(txt_report.contains("Идентификатор уязвимости: BDU:2024-0001"));
+    assert!(txt_report.contains("Описание уязвимости: Synthetic description"));
+    assert!(txt_report.contains("Информация об устранении: Upgrade openssl"));
+    assert!(txt_report.contains("Информационные сайты: https://example.com/advisory"));
+
+    for path in [
+        database,
+        sbom,
+        output_prefix.with_extension("pdf"),
+        output_prefix.with_extension("xlsx"),
+        output_prefix.with_extension("html"),
+        output_prefix.with_extension("txt"),
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[test]

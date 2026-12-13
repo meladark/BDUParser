@@ -9,7 +9,7 @@ use std::{
 use bdu_parser::{
     bd::{BD, load_sbom_components},
     cyclonedx::{BomFormat, SpecVersion, convert_bytes, parse_bytes},
-    get_excel, get_html, get_pdf_with_components_and_source,
+    get_excel, get_html, get_pdf_with_components_and_source, get_txt,
 };
 use clap::{Parser, Subcommand};
 
@@ -373,35 +373,74 @@ async fn report(
         return Ok(());
     }
     let components = load_sbom_components(&sbom_path).map_err(CliError::runtime)?;
+    let report_results = std::thread::scope(|scope| {
+        let pdf_bugs = bugs.clone();
+        let pdf_prefix = output_prefix.clone();
+        let pdf_sbom = sbom_path.clone();
+        let pdf = scope.spawn(move || {
+            get_pdf_with_components_and_source(
+                pdf_bugs,
+                components,
+                Some(&pdf_sbom),
+                &pdf_prefix,
+            )
+        });
+
+        let xlsx_bugs = bugs.clone();
+        let xlsx_prefix = output_prefix.clone();
+        let xlsx = scope.spawn(move || get_excel(xlsx_bugs, &xlsx_prefix));
+
+        let html_bugs = bugs.clone();
+        let html_prefix = output_prefix.clone();
+        let html = scope.spawn(move || get_html(html_bugs, &html_prefix));
+
+        let txt_bugs = bugs.clone();
+        let txt_prefix = output_prefix.clone();
+        let txt = scope.spawn(move || get_txt(&txt_bugs, &txt_prefix));
+
+        [
+            (
+                "pdf",
+                format!("{}.pdf", output_prefix),
+                pdf.join()
+                    .unwrap_or_else(|_| Err("PDF report worker panicked".to_string())),
+            ),
+            (
+                "xlsx",
+                format!("{}.xlsx", output_prefix),
+                xlsx.join()
+                    .unwrap_or_else(|_| Err("XLSX report worker panicked".to_string())),
+            ),
+            (
+                "html",
+                format!("{}.html", output_prefix),
+                html.join()
+                    .unwrap_or_else(|_| Err("HTML report worker panicked".to_string())),
+            ),
+            (
+                "txt",
+                format!("{}.txt", output_prefix),
+                txt.join()
+                    .unwrap_or_else(|_| Err("TXT report worker panicked".to_string())),
+            ),
+        ]
+    });
+
     let mut artifacts = Vec::new();
-    if let Err(error) = get_pdf_with_components_and_source(
-        bugs.clone(),
-        components,
-        Some(&sbom_path),
-        &output_prefix,
-    ) {
+    let mut first_error = None;
+    for (kind, path, result) in report_results {
+        match result {
+            Ok(()) => artifacts.push(Artifact {
+                kind: kind.to_string(),
+                path,
+            }),
+            Err(error) if first_error.is_none() => first_error = Some(error),
+            Err(_) => {}
+        }
+    }
+    if let Some(error) = first_error {
         return Err(report_error(error, &artifacts));
     }
-    artifacts.push(Artifact {
-        kind: "pdf".to_string(),
-        path: format!("{}.pdf", output_prefix),
-    });
-
-    if let Err(error) = get_excel(bugs.clone(), &output_prefix) {
-        return Err(report_error(error, &artifacts));
-    }
-    artifacts.push(Artifact {
-        kind: "xlsx".to_string(),
-        path: format!("{}.xlsx", output_prefix),
-    });
-
-    if let Err(error) = get_html(bugs.clone(), &output_prefix) {
-        return Err(report_error(error, &artifacts));
-    }
-    artifacts.push(Artifact {
-        kind: "html".to_string(),
-        path: format!("{}.html", output_prefix),
-    });
 
     let envelope = report_envelope(&sbom_path, &database, full, &bugs, &artifacts);
     emit_report_output(
@@ -453,4 +492,32 @@ fn emit_report_output(
         ),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Artifact, report_error};
+
+    #[test]
+    fn report_error_retains_created_artifact_paths_in_order() {
+        let error = report_error(
+            "HTML failed".to_string(),
+            &[
+                Artifact {
+                    kind: "pdf".to_string(),
+                    path: "report.pdf".to_string(),
+                },
+                Artifact {
+                    kind: "xlsx".to_string(),
+                    path: "report.xlsx".to_string(),
+                },
+            ],
+        );
+
+        assert_eq!(error.code, 1);
+        assert_eq!(
+            error.message,
+            "HTML failed; already created: report.pdf, report.xlsx"
+        );
+    }
 }
