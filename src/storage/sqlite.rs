@@ -46,7 +46,7 @@ impl SqliteStorage {
     ) -> Result<StoredSbom, StorageError> {
         let hash = streebog256_hex(source_bytes);
         if let Some(existing) = sqlx::query_as::<_, (i64, String)>(
-            &"SELECT id, spec_version FROM sbom_documents WHERE content_hash = ?",
+            "SELECT id, spec_version FROM sbom_documents WHERE content_hash = ?",
         )
         .bind(&hash)
         .fetch_optional(&self.pool)
@@ -114,6 +114,7 @@ impl SqliteStorage {
         Ok(count)
     }
 
+    #[allow(dead_code)]
     pub(crate) async fn upsert_bdu(&self, records: &[BduComponent]) -> Result<usize, StorageError> {
         Ok(self.upsert_bdu_with_stats(records).await?.new_records)
     }
@@ -444,12 +445,19 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let storage = SqliteStorage::open(path.clone()).await.unwrap();
         let malicious_name = "openssl'); DROP TABLE bdu_vulnerabilities; --";
-        let record = bdu_record("BDU:malicious'; DROP TABLE bdu_vulnerabilities; --", malicious_name, Vec::new());
+        let record = bdu_record(
+            "BDU:malicious'; DROP TABLE bdu_vulnerabilities; --",
+            malicious_name,
+            Vec::new(),
+        );
         storage.upsert_bdu(&[record]).await.unwrap();
 
         let mut document = sbom();
         document.components[0].name = malicious_name.to_string();
-        let saved = storage.save_sbom(b"sql-like-names", &document).await.unwrap();
+        let saved = storage
+            .save_sbom(b"sql-like-names", &document)
+            .await
+            .unwrap();
         let bugs = storage.find_bugs(saved.id, true).await.unwrap();
         assert_eq!(bugs.len(), 1);
         assert_eq!(bugs[0].component.name, malicious_name);

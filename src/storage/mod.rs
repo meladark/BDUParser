@@ -90,6 +90,7 @@ impl Storage {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) async fn upsert_bdu(
         &self,
         records: &[crate::bdu::Component],

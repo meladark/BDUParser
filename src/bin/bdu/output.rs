@@ -150,10 +150,10 @@ pub(crate) fn render_scan_human(sbom: &str, database: &str, full: bool, bugs: &[
         if let Some(fix) = bug.vuln.possible_fix.as_deref() {
             output.push_str(&format!("   fix: {}\n", fix));
         }
-        if let Some(sources) = bug.vuln.source_sites.as_ref() {
-            if !sources.is_empty() {
-                output.push_str(&format!("   sources: {}\n", sources.join(", ")));
-            }
+        if let Some(sources) = bug.vuln.source_sites.as_ref()
+            && !sources.is_empty()
+        {
+            output.push_str(&format!("   sources: {}\n", sources.join(", ")));
         }
     }
     output

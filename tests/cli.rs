@@ -3,8 +3,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-async fn seeded_report_database(path: &PathBuf) {
-    bdu_parser::storage::SqliteStorage::open(path.clone())
+async fn seeded_report_database(path: &std::path::Path) {
+    bdu_parser::storage::SqliteStorage::open(path.to_path_buf())
         .await
         .unwrap();
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
@@ -29,15 +29,13 @@ async fn seeded_report_database(path: &PathBuf) {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO bdu_version_ranges (bdu_id, name, inclusive) VALUES (?, ?, ?)",
-    )
-    .bind("BDU:2024-0001")
-    .bind("openssl")
-    .bind(0)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO bdu_version_ranges (bdu_id, name, inclusive) VALUES (?, ?, ?)")
+        .bind("BDU:2024-0001")
+        .bind("openssl")
+        .bind(0)
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 fn empty_scan_fixture(label: &str) -> (PathBuf, PathBuf) {
@@ -342,7 +340,11 @@ async fn report_command_runs_all_workers_in_canonical_artifact_order() {
         .output()
         .unwrap();
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["summary"]["vulnerabilities"], 1);
     let expected_artifacts = [
@@ -356,15 +358,22 @@ async fn report_command_runs_all_workers_in_canonical_artifact_order() {
     for ((expected_kind, expected_path), artifact) in expected_artifacts.iter().zip(artifacts) {
         assert_eq!(artifact["kind"], *expected_kind);
         assert_eq!(artifact["path"], expected_path.to_string_lossy().as_ref());
-        assert!(expected_path.exists(), "worker did not create {expected_kind}");
+        assert!(
+            expected_path.exists(),
+            "worker did not create {expected_kind}"
+        );
     }
 
-    assert!(std::fs::read(expected_artifacts[0].1.as_path())
-        .unwrap()
-        .starts_with(b"%PDF"));
-    assert!(std::fs::read(expected_artifacts[1].1.as_path())
-        .unwrap()
-        .starts_with(b"PK"));
+    assert!(
+        std::fs::read(expected_artifacts[0].1.as_path())
+            .unwrap()
+            .starts_with(b"%PDF")
+    );
+    assert!(
+        std::fs::read(expected_artifacts[1].1.as_path())
+            .unwrap()
+            .starts_with(b"PK")
+    );
     let html_report = std::fs::read_to_string(&expected_artifacts[2].1).unwrap();
     assert!(html_report.contains("BDU:2024-0001"));
     assert!(html_report.contains("Synthetic description"));

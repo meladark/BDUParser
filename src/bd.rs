@@ -25,22 +25,8 @@ pub struct Bugs {
 }
 
 pub struct BD {
-    ///
     client: Option<tokio_postgres::Client>,
     storage: Option<Storage>,
-}
-
-#[cfg(test)]
-mod compatibility_tests {
-    use super::BD;
-
-    #[allow(dead_code)]
-    async fn legacy_update_result_type(database: &BD) -> Result<(), String> {
-        database.update().await
-    }
-
-    #[test]
-    fn legacy_update_signature_remains_compilable() {}
 }
 
 impl BD {
@@ -114,17 +100,15 @@ impl BD {
             "Searching vulnerabilities for SBOM id {} (full_match={})",
             id, full
         );
-        let query;
-        if full {
-            query =
-                "SELECT public.sbom_components.\"raw\", public.\"BDU\".\"raw\"
+
+        let query = if full {
+            "SELECT public.sbom_components.\"raw\", public.\"BDU\".\"raw\"
             FROM public.sbom_components 
             INNER JOIN public.components 
             ON public.sbom_components.name = public.components.name INNER JOIN public.\"BDU\" ON public.components.id_bdu = public.\"BDU\".id
-            WHERE public.sbom_components.\"SBOM_raw\" = $1 ORDER BY public.sbom_components.name ASC, public.sbom_components.version ASC;";
+            WHERE public.sbom_components.\"SBOM_raw\" = $1 ORDER BY public.sbom_components.name ASC, public.sbom_components.version ASC;"
         } else {
-            query =
-                "SELECT
+            "SELECT
                 --public.sbom_components.\"version\",
                 --public.components.only,
                 --sbom_components.major,
@@ -201,8 +185,8 @@ impl BD {
                 )
             ORDER BY
                 public.sbom_components.name ASC,
-                public.sbom_components.version ASC;";
-        }
+                public.sbom_components.version ASC;"
+        };
         let row = self
             .postgres_client()?
             .query(query, &[&id])
@@ -263,15 +247,15 @@ impl BD {
                         .map_err(|error| error.to_string());
                 }
                 let new_records = self.upload(&components).await?;
-                return Ok(BduUpdateStats {
+                Ok(BduUpdateStats {
                     new_records,
                     updated_records: 0,
                     unchanged_records: components.len().saturating_sub(new_records),
                     total_records: components.len(),
-                });
+                })
             } else {
                 error!("Failed to parse downloaded BDU XLSX dataset");
-                return Err("Faild to parse xlsx BDU".to_string());
+                Err("Faild to parse xlsx BDU".to_string())
             }
         } else {
             let _ = tmp_dir.close();
@@ -280,8 +264,8 @@ impl BD {
                 output.status,
                 String::from_utf8_lossy(&output.stderr)
             );
-            error!("{}", &res);
-            return Err(res);
+            error!("{}", res);
+            Err(res)
         }
     }
 
@@ -292,18 +276,18 @@ impl BD {
     ///
     /// # Arguments
     ///
-    /// * `foo` - Путь до sbom файла.
+    /// * `sbom_path` - Путь до sbom файла.
     /// * `full` - Найти все совпадения по именам, игнорируя версии.
     ///
     /// # Todo
     ///
     /// Хранить ли сырой пришедший файл?
-    pub async fn find(&self, foo: &String, full: bool) -> Result<Vec<Bugs>, String> {
-        info!("Starting SBOM analysis for {}", foo);
-        let source =
-            fs::read(foo).map_err(|error| format!("Failed to read SBOM {}: {}", foo, error))?;
-        let parsed = cyclonedx::parse_path(Path::new(foo)).map_err(|error| {
-            let message = format!("Failed to normalize SBOM file {}: {}", foo, error);
+    pub async fn find(&self, sbom_path: &String, full: bool) -> Result<Vec<Bugs>, String> {
+        info!("Starting SBOM analysis for {}", sbom_path);
+        let source = fs::read(sbom_path)
+            .map_err(|error| format!("Failed to read SBOM {}: {}", sbom_path, error))?;
+        let parsed = cyclonedx::parse_path(Path::new(sbom_path)).map_err(|error| {
+            let message = format!("Failed to normalize SBOM file {}: {}", sbom_path, error);
             error!("{}", message);
             message
         })?;
@@ -326,8 +310,12 @@ impl BD {
                 .collect());
         }
 
-        let cin = serde_json::to_string(&normalized_sbom_json(&parsed))
-            .map_err(|error| format!("Failed to serialize normalized SBOM {}: {}", foo, error))?;
+        let cin = serde_json::to_string(&normalized_sbom_json(&parsed)).map_err(|error| {
+            format!(
+                "Failed to serialize normalized SBOM {}: {}",
+                sbom_path, error
+            )
+        })?;
         let ans = self
             .postgres_client()?
             .query(
@@ -335,11 +323,11 @@ impl BD {
                 &[&json!(&cin)],
             )
             .await
-            .map_err(|error| format!("Failed to insert raw SBOM for {}: {}", foo, error))?;
+            .map_err(|error| format!("Failed to insert raw SBOM for {}: {}", sbom_path, error))?;
         let sbom_id = ans
             .first()
             .map(|row| row.get::<_, i32>(0))
-            .ok_or_else(|| format!("SBOM insert for {} returned no id", foo))?;
+            .ok_or_else(|| format!("SBOM insert for {} returned no id", sbom_path))?;
         let components: Vec<sbom5::Component> = parsed
             .components
             .iter()
@@ -585,7 +573,7 @@ impl BD {
                 info!("Added new BDU id {}", component.id);
                 let versions = &component.versions;
                 {
-                    if versions.len() > 0 {
+                    if !versions.is_empty() {
                         for version in versions {
                             let _ = self.postgres_client()?
                                 .execute(
@@ -609,116 +597,36 @@ impl BD {
                                         &version.to,
                                         &version.only,
                                         &version.inclusive,
-                                        &({
-                                            let mut ret = 0_i32;
-                                            if let Some(from) = &version.from {
-                                                let names = [
-                                                    "major_full",
-                                                    "major_sep",
-                                                    "major_only",
-                                                ];
-                                                if let Some(caps) = re.captures(&from) {
-                                                    for name in names {
-                                                        if let Some(c) = caps.name(name) {
-                                                            let nop = c.as_str().parse::<i32>();
-                                                            if !nop.is_err() {
-                                                                ret = nop.unwrap();
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            ret
-                                        }),
-                                        &({
-                                            let mut ret = 0_i32;
-                                            if let Some(from) = &version.from {
-                                                let names = ["minor_full", "minor_sep"];
-                                                if let Some(caps) = re.captures(&from) {
-                                                    for name in names {
-                                                        if let Some(c) = caps.name(name) {
-                                                            let nop = c.as_str().parse::<i32>();
-                                                            if !nop.is_err() {
-                                                                ret = nop.unwrap();
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            ret
-                                        }),
-                                        &({
-                                            let mut ret = 0_i32;
-                                            if let Some(from) = &version.from {
-                                                let names = ["patch_full"];
-                                                if let Some(caps) = re.captures(&from) {
-                                                    for name in names {
-                                                        if let Some(c) = caps.name(name) {
-                                                            let nop = c.as_str().parse::<i32>();
-                                                            if !nop.is_err() {
-                                                                ret = nop.unwrap();
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            ret
-                                        }),
-                                        &({
-                                            let mut ret = 0_i32;
-                                            if let Some(to) = &version.to {
-                                                let names = [
-                                                    "major_full",
-                                                    "major_sep",
-                                                    "major_only",
-                                                ];
-                                                if let Some(caps) = re.captures(&to) {
-                                                    for name in names {
-                                                        if let Some(c) = caps.name(name) {
-                                                            let nop = c.as_str().parse::<i32>();
-                                                            if !nop.is_err() {
-                                                                ret = nop.unwrap();
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            ret
-                                        }),
-                                        &({
-                                            let mut ret = 0_i32;
-                                            if let Some(to) = &version.to {
-                                                let names = ["minor_full", "minor_sep"];
-                                                if let Some(caps) = re.captures(&to) {
-                                                    for name in names {
-                                                        if let Some(c) = caps.name(name) {
-                                                            let nop = c.as_str().parse::<i32>();
-                                                            if !nop.is_err() {
-                                                                ret = nop.unwrap();
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            ret
-                                        }),
-                                        &({
-                                            let mut ret = 0_i32;
-                                            if let Some(to) = &version.to {
-                                                let names = ["patch_full"];
-                                                if let Some(caps) = re.captures(&to) {
-                                                    for name in names {
-                                                        if let Some(c) = caps.name(name) {
-                                                            let nop = c.as_str().parse::<i32>();
-                                                            if !nop.is_err() {
-                                                                ret = nop.unwrap();
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            ret
-                                        }),
+                                        &parse_version_fragment(
+                                            version.from.as_ref(),
+                                            &re,
+                                            &["major_full", "major_sep", "major_only"],
+                                        ),
+                                        &parse_version_fragment(
+                                            version.from.as_ref(),
+                                            &re,
+                                            &["minor_full", "minor_sep"],
+                                        ),
+                                        &parse_version_fragment(
+                                            version.from.as_ref(),
+                                            &re,
+                                            &["patch_full"],
+                                        ),
+                                        &parse_version_fragment(
+                                            version.to.as_ref(),
+                                            &re,
+                                            &["major_full", "major_sep", "major_only"],
+                                        ),
+                                        &parse_version_fragment(
+                                            version.to.as_ref(),
+                                            &re,
+                                            &["minor_full", "minor_sep"],
+                                        ),
+                                        &parse_version_fragment(
+                                            version.to.as_ref(),
+                                            &re,
+                                            &["patch_full"],
+                                        ),
                                         &component.id,
                                     ]
                                 ).await
@@ -773,7 +681,7 @@ impl BD {
                                 &[&platform.name, &platform.version]
                             ).await
                             .expect("pizdec");
-                        if pl.len() > 0 {
+                        if !pl.is_empty() {
                             for r in pl {
                                 // TODO: по сути оно не нужно, так как не может быть иначе
                                 let _id: i32 = r.get(0);
@@ -816,10 +724,13 @@ impl BD {
     }
 }
 
-pub fn load_sbom_components(foo: &String) -> Result<Vec<sbom5::Component>, String> {
-    info!("Loading SBOM components for report summary from {}", foo);
-    let parsed = cyclonedx::parse_path(Path::new(foo))
-        .map_err(|error| format!("Failed to normalize SBOM file {}: {}", foo, error))?;
+pub fn load_sbom_components(sbom_path: &String) -> Result<Vec<sbom5::Component>, String> {
+    info!(
+        "Loading SBOM components for report summary from {}",
+        sbom_path
+    );
+    let parsed = cyclonedx::parse_path(Path::new(sbom_path))
+        .map_err(|error| format!("Failed to normalize SBOM file {}: {}", sbom_path, error))?;
     Ok(parsed
         .components
         .iter()
@@ -877,4 +788,17 @@ fn parse_version_fragment(version: Option<&String>, re: &Regex, capture_names: &
             })
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::BD;
+
+    #[allow(dead_code)]
+    async fn legacy_update_result_type(database: &BD) -> Result<(), String> {
+        database.update().await
+    }
+
+    #[test]
+    fn legacy_update_signature_remains_compilable() {}
 }

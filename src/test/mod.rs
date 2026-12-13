@@ -1,22 +1,17 @@
 #[cfg(test)]
 mod test {
     use crate::{
-        bd::{ BD, Bugs, load_sbom_components },
-        bdu,
-        get_excel,
-        get_html,
-        get_txt,
-        get_pdf_with_components,
-        get_pdf_with_components_and_source,
-        sbom5,
+        bd::{BD, Bugs, load_sbom_components},
+        bdu, get_excel, get_html, get_pdf_with_components, get_pdf_with_components_and_source,
+        get_txt, sbom5,
     };
-    use calamine::{ Reader, Xlsx, open_workbook };
-    use env_logger;
+    use calamine::{Reader, Xlsx, open_workbook};
+
     use log::LevelFilter;
     use log::info;
     use std::sync::Once;
     use std::time::Instant;
-    use std::{ env, fs };
+    use std::{env, fs};
 
     fn init_test_logger() {
         static INIT: Once = Once::new();
@@ -31,9 +26,8 @@ mod test {
     }
 
     fn test_database_url() -> String {
-        env::var("BDU_TEST_DATABASE_URL").unwrap_or_else(|_|
-            "postgresql://bdu:bdu@localhost:5438/bdu".to_string()
-        )
+        env::var("BDU_TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgresql://bdu:bdu@localhost:5438/bdu".to_string())
     }
 
     #[tokio::test]
@@ -65,7 +59,9 @@ mod test {
                         i.component.name,
                         match i.component.version {
                             Some(v) => v,
-                            None => { "None".to_string() }
+                            None => {
+                                "None".to_string()
+                            }
                         },
                         i.vuln.id
                     );
@@ -92,7 +88,9 @@ mod test {
                         i.component.name,
                         match i.component.version {
                             Some(v) => v,
-                            None => { "None".to_string() }
+                            None => {
+                                "None".to_string()
+                            }
                         },
                         i.vuln.id
                     );
@@ -109,11 +107,11 @@ mod test {
         let file_name = "test_pdf_report".to_string();
         //let t = BD::default().await.expect("Error connect");
         let t = BD::new(&test_database_url()).await.expect("Error New");
-        let components = load_sbom_components(&"extra/cleaned_data.json".to_string()).expect(
-            "failed to collect components for PDF report"
-        );
+        let components = load_sbom_components(&"extra/cleaned_data.json".to_string())
+            .expect("failed to collect components for PDF report");
         let bugs = t
-            .find(&"extra/cleaned_data.json".to_string(), true).await
+            .find(&"extra/cleaned_data.json".to_string(), true)
+            .await
             .expect("failed to collect vulnerabilities for PDF report");
 
         get_pdf_with_components_and_source(
@@ -121,7 +119,8 @@ mod test {
             components,
             Some("extra/cleaned_data.json"),
             &file_name,
-        ).expect("failed to create PDF report");
+        )
+        .expect("failed to create PDF report");
 
         assert!(std::path::Path::new(&format!("{}.pdf", file_name)).exists());
 
@@ -176,21 +175,49 @@ mod test {
 
         get_excel(vec![bug], &file_name).expect("failed to create xlsx report");
 
-        let mut workbook: Xlsx<_> = open_workbook(&report_path).expect(
-            "failed to open xlsx report"
-        );
-        let range = workbook.worksheet_range("Report").expect("failed to read report sheet");
+        let mut workbook: Xlsx<_> =
+            open_workbook(&report_path).expect("failed to open xlsx report");
+        let range = workbook
+            .worksheet_range("Report")
+            .expect("failed to read report sheet");
 
-        assert_eq!(range.get_value((0, 0)).expect("missing header").to_string(), "Компонент");
-        assert_eq!(range.get_value((1, 0)).expect("missing component").to_string(), "openssl");
-        assert_eq!(range.get_value((1, 1)).expect("missing version").to_string(), "1.1.1");
-        assert_eq!(range.get_value((1, 2)).expect("missing vuln id").to_string(), "BDU:2024-0001");
         assert_eq!(
-            range.get_value((1, 3)).expect("missing vuln name").to_string(),
+            range.get_value((0, 0)).expect("missing header").to_string(),
+            "Компонент"
+        );
+        assert_eq!(
+            range
+                .get_value((1, 0))
+                .expect("missing component")
+                .to_string(),
+            "openssl"
+        );
+        assert_eq!(
+            range
+                .get_value((1, 1))
+                .expect("missing version")
+                .to_string(),
+            "1.1.1"
+        );
+        assert_eq!(
+            range
+                .get_value((1, 2))
+                .expect("missing vuln id")
+                .to_string(),
+            "BDU:2024-0001"
+        );
+        assert_eq!(
+            range
+                .get_value((1, 3))
+                .expect("missing vuln name")
+                .to_string(),
             "Тестовая уязвимость"
         );
         assert_eq!(
-            range.get_value((1, 4)).expect("missing vulnerable versions").to_string(),
+            range
+                .get_value((1, 4))
+                .expect("missing vulnerable versions")
+                .to_string(),
             "Уязвима с версии 1.0.0 по версию 1.1.1 включительно"
         );
 
@@ -274,9 +301,9 @@ mod test {
         assert!(report.contains(
             "href=\"https://bdu.fstec.ru/vul/2026-0001&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""
         ));
-        assert!(report.contains(
-            "href=\"https://example.test/?q=&quot;x&quot;&amp;next=&lt;bad&gt;\""
-        ));
+        assert!(
+            report.contains("href=\"https://example.test/?q=&quot;x&quot;&amp;next=&lt;bad&gt;\"")
+        );
         assert!(!report.contains("<script>alert"));
         assert!(!report.contains("<img src=x"));
         assert!(!report.contains("href=\"https://bdu.fstec.ru/vul/2026-0001\"><script"));
@@ -329,8 +356,12 @@ mod test {
         let report_path = file_name.with_extension("pdf");
         let _ = fs::remove_dir_all(&directory);
 
-        get_pdf_with_components(Vec::new(), Vec::new(), &file_name.to_string_lossy().into_owned())
-            .expect("failed to create nested pdf report");
+        get_pdf_with_components(
+            Vec::new(),
+            Vec::new(),
+            &file_name.to_string_lossy().into_owned(),
+        )
+        .expect("failed to create nested pdf report");
         assert!(report_path.exists());
         fs::remove_dir_all(directory).expect("failed to delete nested pdf report directory");
     }
@@ -340,7 +371,8 @@ mod test {
         let file_name = "dist/test_html_report".to_string();
         let t = BD::new(&test_database_url()).await.expect("Error New");
         let bugs = t
-            .find(&"extra/cleaned_data.json".to_string(), true).await
+            .find(&"extra/cleaned_data.json".to_string(), true)
+            .await
             .expect("failed to collect vulnerabilities for HTML report");
 
         get_html(bugs, &file_name).expect("failed to create HTML report");
@@ -392,12 +424,11 @@ mod test {
                 name: "zlib".to_string(),
                 version: Some("1.2.13".to_string()),
                 ..Default::default()
-            }
+            },
         ];
 
-        get_pdf_with_components(vec![bug], components, &file_name).expect(
-            "failed to create typst pdf report"
-        );
+        get_pdf_with_components(vec![bug], components, &file_name)
+            .expect("failed to create typst pdf report");
 
         assert!(std::path::Path::new(&report_path).exists());
 

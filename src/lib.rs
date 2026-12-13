@@ -16,13 +16,14 @@ use typst::{
     text::{Font, FontBook},
 };
 pub mod bd;
-pub mod cyclonedx;
-pub mod storage;
 mod bdu;
+pub mod cyclonedx;
 mod sbom5;
+pub mod storage;
 
 #[cfg(test)]
-mod test;
+#[path = "test/mod.rs"]
+mod test_support;
 
 /// Сгенерировать ПДФ отчет по полученным багам от `self.find`.
 ///
@@ -185,13 +186,13 @@ pub fn get_html(bugs: Vec<Bugs>, name: &String) -> Result<(), String> {
             html.push_str("</div>\n");
         }
 
-        if let Some(info) = &bug.vuln.info {
-            if !info.is_empty() {
-                html.push_str(&format!(
-                    "<div class=\"block\"><h4>Дополнительная информация</h4><p>{}</p></div>\n",
-                    html_multiline(info)
-                ));
-            }
+        if let Some(info) = &bug.vuln.info
+            && !info.is_empty()
+        {
+            html.push_str(&format!(
+                "<div class=\"block\"><h4>Дополнительная информация</h4><p>{}</p></div>\n",
+                html_multiline(info)
+            ));
         }
 
         html.push_str("</article>\n");
@@ -279,7 +280,11 @@ fn build_txt_report(bugs: &[Bugs]) -> String {
             if source_sites.is_empty() {
                 txt_field(&mut report, "Информационные сайты", "Отсутствуют");
             } else {
-                txt_field(&mut report, "Информационные сайты", &source_sites.join(", "));
+                txt_field(
+                    &mut report,
+                    "Информационные сайты",
+                    &source_sites.join(", "),
+                );
             }
         }
         report.push('\n');
@@ -310,12 +315,16 @@ fn escape_txt(input: &str) -> String {
 }
 
 fn ensure_report_parent(path: &str) -> Result<(), String> {
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| {
-                format!("Failed to create report directory {}: {}", parent.display(), error)
-            })?;
-        }
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Failed to create report directory {}: {}",
+                parent.display(),
+                error
+            )
+        })?;
     }
     Ok(())
 }
@@ -395,8 +404,12 @@ struct ReportSourceHashes {
 }
 
 fn hash_source_file(source_path: &str) -> Result<ReportSourceHashes, String> {
-    let bytes = fs::read(source_path)
-        .map_err(|e| format!("Failed to read source file {} for hashing: {}", source_path, e))?;
+    let bytes = fs::read(source_path).map_err(|e| {
+        format!(
+            "Failed to read source file {} for hashing: {}",
+            source_path, e
+        )
+    })?;
 
     Ok(ReportSourceHashes {
         md5: hex::encode(Md5::digest(&bytes)),
@@ -492,10 +505,10 @@ fn build_typst_report(
             }
         }
 
-        if let Some(info) = &bug.vuln.info {
-            if !info.is_empty() {
-                report.push_str(&typst_block("Дополнительная информация", info));
-            }
+        if let Some(info) = &bug.vuln.info
+            && !info.is_empty()
+        {
+            report.push_str(&typst_block("Дополнительная информация", info));
         }
 
         report.push_str("#v(1.2em)\n\n");
@@ -535,7 +548,9 @@ fn build_typst_summary_table(bugs: &[Bugs], components: &[sbom5::Component]) -> 
     });
 
     if rows.is_empty() {
-        summary.push_str("  [Компоненты не найдены], table.cell(colspan: 4, align: center)[Не выявлено],\n");
+        summary.push_str(
+            "  [Компоненты не найдены], table.cell(colspan: 4, align: center)[Не выявлено],\n",
+        );
     } else {
         for (component, counts) in rows {
             if counts.is_empty() {
@@ -842,9 +857,7 @@ pub fn get_excel(bugs: Vec<Bugs>, name: &String) -> Result<(), String> {
 
     let output_path = format!("{}.xlsx", name);
     ensure_report_parent(&output_path)?;
-    workbook
-        .save(&output_path)
-        .map_err(|e| e.to_string())?;
+    workbook.save(&output_path).map_err(|e| e.to_string())?;
     info!("Generated Excel report {}.xlsx", name);
     Ok(())
 }

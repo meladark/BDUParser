@@ -73,6 +73,7 @@ pub struct Version {
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::upper_case_acronyms)]
 pub struct CWE {
     /// Описание ошибки
     pub info: Option<Vec<String>>,
@@ -91,6 +92,7 @@ pub struct Platform {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use calamine::{Reader, Xlsx, open_workbook};
     use rust_xlsxwriter::Workbook;
@@ -143,7 +145,9 @@ mod tests {
         );
 
         assert_eq!(
-            parse_version_ranges("от 10 до 10.15.2.2 (TelePresence Collaboration Endpoint (CE)), от 9 до 9.15.13.0 (TelePresence Collaboration Endpoint (CE)), до 10.15.1 (RoomOS)"),
+            parse_version_ranges(
+                "от 10 до 10.15.2.2 (TelePresence Collaboration Endpoint (CE)), от 9 до 9.15.13.0 (TelePresence Collaboration Endpoint (CE)), до 10.15.1 (RoomOS)"
+            ),
             vec![
                 version(
                     Some("10"),
@@ -242,9 +246,7 @@ mod tests {
 
 /// Parses the comma-separated version range cells used by the BDU workbook.
 pub(crate) fn parse_version_ranges(cell: &str) -> Vec<Version> {
-    cell.split(", ")
-        .filter_map(parse_version_range)
-        .collect()
+    cell.split(", ").filter_map(parse_version_range).collect()
 }
 
 fn parse_version_range(value: &str) -> Option<Version> {
@@ -326,7 +328,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
             let bdu_components: Vec<Component> = (3..range.get_size().0)
                 .into_par_iter()
                 .map(|hight| {
-                    let com = Component {
+                    Component {
                         id: range
                             .get_value((hight.try_into().unwrap(), (0).try_into().unwrap()))
                             .map(ToString::to_string).unwrap_or_default(),
@@ -336,10 +338,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .get_value((hight.try_into().unwrap(), (1).try_into().unwrap()))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         desc_vuln: {
                             let ret = Some(
@@ -347,10 +346,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .get_value((hight.try_into().unwrap(), (2).try_into().unwrap()))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         vendors: {
                             let ret: Option<Vec<String>> = Some(
@@ -359,13 +355,10 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(&str::to_string)
-                                    .filter(|x| x != "")
+                                    .filter(|x| !x.is_empty())
                                     .collect()
                             );
-                            match ret {
-                                Some(r) => if r.len() > 0 { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         name: {
                             let ret: Option<Vec<String>> = Some(
@@ -374,13 +367,10 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(&str::to_string)
-                                    .filter(|x| x != "")
+                                    .filter(|x| !x.is_empty())
                                     .collect()
                             );
-                            match ret {
-                                Some(r) => if r.len() > 0 { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         v_test: Some(
                             range
@@ -402,13 +392,10 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(&str::to_string)
-                                    .filter(|x| x != "")
+                                    .filter(|x| !x.is_empty())
                                     .collect()
                             );
-                            match ret {
-                                Some(r) => if r.len() > 0 { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         v_platforms: Some(
                             range
@@ -428,8 +415,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .get_value((hight.try_into().unwrap(), (7).try_into().unwrap()))
                                     .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
-                                    .map(&str::to_string)
-                                    .into_iter() {
+                                    .map(&str::to_string) {
                                     let Some(caps) = re.captures(&platform) else {
                                         continue;
                                     };
@@ -450,10 +436,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                 }
                                 ret
                             });
-                            match ret {
-                                Some(r) => if r.len() > 0 { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         class_vuln: {
                             let ret = Some(
@@ -461,10 +444,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .get_value((hight.try_into().unwrap(), (8).try_into().unwrap()))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         date: {
                             let ret = Some(
@@ -472,10 +452,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .get_value((hight.try_into().unwrap(), (9).try_into().unwrap()))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         cvss2: {
                             let ret = Some(
@@ -486,10 +463,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     ))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         cvss3: {
                             let ret = Some(
@@ -500,10 +474,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     ))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         severity: {
                             let ret = Some(
@@ -514,10 +485,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     ))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         possible_fix: {
                             let ret = Some(
@@ -528,10 +496,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     ))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         status_vuln: {
                             let ret = Some(
@@ -542,10 +507,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     ))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         exploit: {
                             let ret = Some(
@@ -556,10 +518,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     ))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         fix: {
                             let ret = Some(
@@ -570,10 +529,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     ))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         source_sites: {
                             let ret: Option<Vec<String>> = Some(
@@ -585,13 +541,10 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .map(ToString::to_string).unwrap_or_default()
                                     .split("\n")
                                     .map(str::to_string)
-                                    .filter(|x| x != "")
+                                    .filter(|x| !x.is_empty())
                                     .collect()
                             );
-                            match ret {
-                                Some(r) => if r.len() > 0 { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         id_another_system: {
                             let ret: Option<Vec<String>> = Some(
@@ -603,13 +556,10 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .map(ToString::to_string).unwrap_or_default()
                                     .split(", ")
                                     .map(str::to_string)
-                                    .filter(|x| x != "")
+                                    .filter(|x| !x.is_empty())
                                     .collect()
                             );
-                            match ret {
-                                Some(r) => if r.len() > 0 { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         info: {
                             let ret = Some(
@@ -620,10 +570,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     ))
                                     .map(ToString::to_string).unwrap_or_default()
                             );
-                            match ret {
-                                Some(r) => if r != "".to_string() { Some(r) } else { None }
-                                None => None,
-                            }
+                            ret.filter(|r| !r.is_empty())
                         },
                         conn_is: {
                             let result = Some(
@@ -635,7 +582,7 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                     .map(ToString::to_string).unwrap_or_default()
                             );
                             match result {
-                                Some(r) => if r == "Да".to_string() { Some(1) } else { Some(0) }
+                                Some(r) => if r == "Да" { Some(1) } else { Some(0) }
                                 None => None,
                             }
                         },
@@ -650,13 +597,10 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         .map(ToString::to_string).unwrap_or_default()
                                         .split(", ")
                                         .map(str::to_string)
-                                        .filter(|x| x != "")
+                                        .filter(|x| !x.is_empty())
                                         .collect()
                                 );
-                                match ret {
-                                    Some(r) => if r.len() > 0 { Some(r) } else { None }
-                                    None => None,
-                                }
+                                ret.filter(|r| !r.is_empty())
                             },
                             id: {
                                 let ret: Option<Vec<String>> = Some(
@@ -668,17 +612,13 @@ pub fn xlsx_parser(pt: &PathBuf, sheet_name: &String) -> Option<Vec<Component>> 
                                         .map(ToString::to_string).unwrap_or_default()
                                         .split(", ")
                                         .map(str::to_string)
-                                        .filter(|x| x != "")
+                                        .filter(|x| !x.is_empty())
                                         .collect()
                                 );
-                                match ret {
-                                    Some(r) => if r.len() > 0 { Some(r) } else { None }
-                                    None => None,
-                                }
+                                ret.filter(|r| !r.is_empty())
                             },
                         },
-                    };
-                    com
+                    }
                 })
                 .collect();
             info!(

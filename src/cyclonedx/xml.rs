@@ -34,12 +34,11 @@ pub(crate) fn detect_spec_version(input: &[u8]) -> Result<SpecVersion, Conversio
                     let value = attribute
                         .unescape_value()
                         .map_err(|error| ConversionError::InvalidDocument(error.to_string()))?;
-                    if attribute.key.as_ref() == b"xmlns"
-                        || attribute.key.local_name().as_ref() == b"xmlns"
+                    if (attribute.key.as_ref() == b"xmlns"
+                        || attribute.key.local_name().as_ref() == b"xmlns")
+                        && let Some(version) = value.rsplit('/').next()
                     {
-                        if let Some(version) = value.rsplit('/').next() {
-                            return SpecVersion::from_str(version);
-                        }
+                        return SpecVersion::from_str(version);
                     }
                 }
                 return Err(ConversionError::MissingRequiredField(
@@ -139,30 +138,30 @@ pub(crate) fn parse_xml(input: &[u8], version: SpecVersion) -> Result<ParsedBom,
             }
             Ok(Event::End(end)) => {
                 let local_name = local_name(end.name().as_ref());
-                if let Some(field) = current_field.take() {
-                    if matches!(local_name.as_str(), "group" | "name" | "version" | "purl") {
-                        if let Some(frame) = stack.last_mut() {
-                            let value = if current_text.is_empty() {
-                                None
-                            } else {
-                                Some(current_text.clone())
-                            };
-                            match field.as_str() {
-                                "group" => frame.group = value,
-                                "name" => frame.name = value,
-                                "version" => frame.version = value,
-                                "purl" => frame.purl = value,
-                                _ => {}
-                            }
+                if let Some(field) = current_field.take()
+                    && matches!(local_name.as_str(), "group" | "name" | "version" | "purl")
+                {
+                    if let Some(frame) = stack.last_mut() {
+                        let value = if current_text.is_empty() {
+                            None
+                        } else {
+                            Some(current_text.clone())
+                        };
+                        match field.as_str() {
+                            "group" => frame.group = value,
+                            "name" => frame.name = value,
+                            "version" => frame.version = value,
+                            "purl" => frame.purl = value,
+                            _ => {}
                         }
-                        current_text.clear();
-                        continue;
                     }
+                    current_text.clear();
+                    continue;
                 }
-                if local_name == "component" {
-                    if let Some(frame) = stack.pop() {
-                        completed.push(frame);
-                    }
+                if local_name == "component"
+                    && let Some(frame) = stack.pop()
+                {
+                    completed.push(frame);
                 }
             }
             Ok(Event::Eof) => break,

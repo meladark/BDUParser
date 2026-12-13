@@ -120,31 +120,21 @@ fn init_ffi_logger() {
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::UpdateResult;
-
-    #[test]
-    fn update_result_includes_new_record_count() {
-        let result = UpdateResult {
-            updated: true,
-            new_records: 7,
-        };
-        let json = serde_json::to_string(&result).expect("update result should serialize");
-        assert_eq!(json, r#"{"updated":true,"new_records":7}"#);
+unsafe fn reclaim_string(value: *mut c_char) {
+    unsafe {
+        // Rebuild the CString so Rust drops the allocation once.
+        drop(CString::from_raw(value));
     }
 }
 
 #[unsafe(no_mangle)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn bdu_parser_free_string(value: *mut c_char) {
     if value.is_null() {
         return;
     }
 
-    unsafe {
-        // Rebuild the CString so Rust drops the allocation once.
-        drop(CString::from_raw(value));
-    }
+    unsafe { reclaim_string(value) }
 }
 
 #[unsafe(no_mangle)]
@@ -337,4 +327,19 @@ pub extern "C" fn bdu_parser_generate_reports_database(
     })();
 
     make_response(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UpdateResult;
+
+    #[test]
+    fn update_result_includes_new_record_count() {
+        let result = UpdateResult {
+            updated: true,
+            new_records: 7,
+        };
+        let json = serde_json::to_string(&result).expect("update result should serialize");
+        assert_eq!(json, r#"{"updated":true,"new_records":7}"#);
+    }
 }
