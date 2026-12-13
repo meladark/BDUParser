@@ -30,15 +30,10 @@ pub fn parse_modern(
 
     match bom {
         Ok(bom) => {
-            if let Some(metadata) = &bom.metadata {
-                if let Some(component) = &metadata.component {
-                    collect_component(
-                        component,
-                        &raw_components,
-                        &mut components,
-                        &mut identities,
-                    )?;
-                }
+            if let Some(metadata) = &bom.metadata
+                && let Some(component) = &metadata.component
+            {
+                collect_component(component, &raw_components, &mut components, &mut identities)?;
             }
 
             if let Some(root_components) = &bom.components {

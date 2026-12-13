@@ -378,12 +378,7 @@ async fn report(
         let pdf_prefix = output_prefix.clone();
         let pdf_sbom = sbom_path.clone();
         let pdf = scope.spawn(move || {
-            get_pdf_with_components_and_source(
-                pdf_bugs,
-                components,
-                Some(&pdf_sbom),
-                &pdf_prefix,
-            )
+            get_pdf_with_components_and_source(pdf_bugs, components, Some(&pdf_sbom), &pdf_prefix)
         });
 
         let xlsx_bugs = bugs.clone();

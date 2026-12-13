@@ -1,4 +1,5 @@
 .PHONY: build build_env cli-build cli-test test clean all \
+	lint lint-rust lint-ffi lint-go \
 	ffi-build ffi-build-macos-arm64 ffi-build-linux-amd64 ffi-build-all \
 	ffi-go-test ffi-test ffi-tools ffi-package \
 	docker-test-image docker-test docker-test-typst docker-test-ffi-typst help
@@ -14,6 +15,21 @@ RUSTUP_RUN := rustup run $(RUSTUP_TOOLCHAIN)
 RUSTUP_RUSTC := $(shell rustup which rustc --toolchain $(RUSTUP_TOOLCHAIN))
 DOCKER_TEST_IMAGE := bdu-parser-test:debian-latest
 DOCKER_TEST_DB_URL := postgresql://bdu:bdu@host.docker.internal:5438/bdu
+CARGO_LINT := env -u CPPFLAGS cargo
+
+lint: lint-rust lint-ffi lint-go
+
+lint-rust:
+	$(CARGO_LINT) fmt --all -- --check
+	$(CARGO_LINT) clippy --all-targets --all-features -- -D warnings
+
+lint-ffi:
+	$(CARGO_LINT) fmt --manifest-path $(FFI_MANIFEST) -- --check
+	$(CARGO_LINT) clippy --manifest-path $(FFI_MANIFEST) --all-targets --all-features -- -D warnings
+
+lint-go:
+	@test -z "$$(gofmt -l $(FFI_GO_DIR)/*.go)"
+	cd $(FFI_GO_DIR) && go vet ./...
 
 build_env:
 	docker-compose up -d 
@@ -128,6 +144,7 @@ all: build test
 help:
 	@printf "%s\n" \
 		"build                 Build the main Rust crate" \
+		"lint                  Run Rust and Go formatting, lint, and vet checks" \
 		"cli-build             Build the bdu CLI" \
 		"cli-test              Run CLI smoke tests" \
 		"test                  Run Rust tests" \

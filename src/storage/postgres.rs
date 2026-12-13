@@ -83,19 +83,18 @@ impl PostgresStorage {
         if has_intermediate_components {
             super::postgres_migration::migrate_intermediate(&pool).await?;
         }
-        if has_legacy_tables {
-            if let Err(error) =
+        if has_legacy_tables
+            && let Err(error) =
                 super::postgres_migration::migrate_legacy(&pool, has_legacy_components).await
-            {
-                let message = error.to_string();
-                if message.contains("could not open file") {
-                    warn!(
-                        "Legacy PostgreSQL data is unavailable; continuing with normalized storage: {}",
-                        message
-                    );
-                } else {
-                    return Err(error);
-                }
+        {
+            let message = error.to_string();
+            if message.contains("could not open file") {
+                warn!(
+                    "Legacy PostgreSQL data is unavailable; continuing with normalized storage: {}",
+                    message
+                );
+            } else {
+                return Err(error);
             }
         }
         Ok(Self { pool })
@@ -197,6 +196,7 @@ impl PostgresStorage {
             .await?)
     }
 
+    #[allow(dead_code)]
     pub(crate) async fn upsert_bdu(&self, records: &[BduComponent]) -> Result<usize, StorageError> {
         Ok(self.upsert_bdu_with_stats(records).await?.new_records)
     }
