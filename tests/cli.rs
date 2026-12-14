@@ -209,7 +209,7 @@ fn version_command_returns_package_version() {
     let output = bdu_command().arg("version").output().unwrap();
 
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1.1.0");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1.2.0");
 }
 
 #[test]
