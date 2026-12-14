@@ -49,6 +49,8 @@ enum Commands {
     Update {
         #[arg(long, default_value = "bdu.sqlite")]
         database: String,
+        #[arg(long)]
+        xlsx: Option<PathBuf>,
         #[arg(long, value_enum)]
         output_mode: Option<OutputMode>,
     },
@@ -129,8 +131,13 @@ fn run(cli: Cli) -> Result<(), CliError> {
         ),
         Commands::Update {
             database,
+            xlsx,
             output_mode,
-        } => run_async(update(database, output_mode.unwrap_or(OutputMode::Human))),
+        } => run_async(update(
+            database,
+            xlsx,
+            output_mode.unwrap_or(OutputMode::Human),
+        )),
         Commands::Scan {
             sbom,
             database,
@@ -290,11 +297,21 @@ where
         .block_on(future)
 }
 
-async fn update(database: String, output_mode: OutputMode) -> Result<(), CliError> {
+async fn update(
+    database: String,
+    xlsx: Option<PathBuf>,
+    output_mode: OutputMode,
+) -> Result<(), CliError> {
     let db = BD::from_database_url(&database)
         .await
         .map_err(CliError::runtime)?;
-    let stats = db.update_with_stats().await.map_err(CliError::runtime)?;
+    let stats = match xlsx {
+        Some(path) => db
+            .update_with_stats_from_xlsx(&path)
+            .await
+            .map_err(CliError::runtime)?,
+        None => db.update_with_stats().await.map_err(CliError::runtime)?,
+    };
     let envelope = update_envelope(&database, stats);
     match output_mode {
         OutputMode::Json => println!(

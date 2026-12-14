@@ -3,6 +3,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+use rust_xlsxwriter::Workbook;
+
 async fn seeded_report_database(path: &std::path::Path) {
     bdu_parser::storage::SqliteStorage::open(path.to_path_buf())
         .await
@@ -52,6 +54,154 @@ fn empty_scan_fixture(label: &str) -> (PathBuf, PathBuf) {
 
 fn bdu_command() -> Command {
     Command::new(std::env::var("CARGO_BIN_EXE_bdu").expect("bdu binary path"))
+}
+
+async fn assert_seeded_database_unchanged(pool: &sqlx::SqlitePool) {
+    let (id, raw_json): (String, String) =
+        sqlx::query_as("SELECT id, raw_json FROM bdu_vulnerabilities")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(id, "BDU:2024-0001");
+    let raw: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(raw["id"], "BDU:2024-0001");
+    assert_eq!(raw["nameVuln"], "Synthetic vulnerability");
+
+    let range: (String, String, i64) =
+        sqlx::query_as("SELECT bdu_id, name, inclusive FROM bdu_version_ranges")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        range,
+        ("BDU:2024-0001".to_string(), "openssl".to_string(), 0)
+    );
+}
+
+#[tokio::test]
+async fn update_command_imports_local_xlsx() {
+    let suffix = format!("{}-local-xlsx", std::process::id());
+    let database = std::env::temp_dir().join(format!("bdu-cli-{suffix}.sqlite"));
+    let xlsx = std::env::temp_dir().join(format!("bdu-cli-{suffix}.xlsx"));
+    let mut workbook = Workbook::new();
+    let worksheet = workbook.add_worksheet();
+    worksheet.set_name("Уязвимости").unwrap();
+    worksheet.write_string(0, 0, "header").unwrap();
+    worksheet.write_string(1, 0, "header").unwrap();
+    worksheet.write_string(2, 0, "header").unwrap();
+    worksheet.write_string(3, 0, "BDU:2026-0001").unwrap();
+    worksheet
+        .write_string(3, 1, "Offline test vulnerability")
+        .unwrap();
+    workbook.save(&xlsx).unwrap();
+
+    let output = bdu_command()
+        .args([
+            "update",
+            "--xlsx",
+            xlsx.to_str().unwrap(),
+            "--database",
+            database.to_str().unwrap(),
+            "--output-mode",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["command"], "update");
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["data"]["new_records"], 1);
+    assert_eq!(value["data"]["total_records"], 1);
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display()))
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_vulnerabilities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    let (id, raw_json): (String, String) =
+        sqlx::query_as("SELECT id, raw_json FROM bdu_vulnerabilities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(id, "BDU:2026-0001");
+    let raw: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(raw["id"], "BDU:2026-0001");
+    assert_eq!(raw["nameVuln"], "Offline test vulnerability");
+
+    let _ = std::fs::remove_file(database);
+    let _ = std::fs::remove_file(xlsx);
+}
+
+#[tokio::test]
+async fn update_command_rejects_missing_local_xlsx() {
+    let suffix = format!("{}-missing-local-xlsx", std::process::id());
+    let database = std::env::temp_dir().join(format!("bdu-cli-{suffix}.sqlite"));
+    let missing_xlsx = std::env::temp_dir().join(format!("bdu-cli-{suffix}.xlsx"));
+    let _ = std::fs::remove_file(&database);
+    let _ = std::fs::remove_file(&missing_xlsx);
+    seeded_report_database(&database).await;
+
+    let output = bdu_command()
+        .args([
+            "update",
+            "--xlsx",
+            missing_xlsx.to_str().unwrap(),
+            "--database",
+            database.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed to parse local BDU XLSX"));
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display()))
+        .await
+        .unwrap();
+    assert_seeded_database_unchanged(&pool).await;
+
+    let _ = std::fs::remove_file(database);
+}
+
+#[tokio::test]
+async fn update_command_rejects_malformed_local_xlsx_without_changes() {
+    let suffix = format!("{}-malformed-local-xlsx", std::process::id());
+    let database = std::env::temp_dir().join(format!("bdu-cli-{suffix}.sqlite"));
+    let malformed_xlsx = std::env::temp_dir().join(format!("bdu-cli-{suffix}.xlsx"));
+    let _ = std::fs::remove_file(&database);
+    std::fs::write(&malformed_xlsx, b"not an xlsx workbook").unwrap();
+    seeded_report_database(&database).await;
+
+    let output = bdu_command()
+        .args([
+            "update",
+            "--xlsx",
+            malformed_xlsx.to_str().unwrap(),
+            "--database",
+            database.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed to parse local BDU XLSX"));
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display()))
+        .await
+        .unwrap();
+    assert_seeded_database_unchanged(&pool).await;
+
+    let _ = std::fs::remove_file(database);
+    let _ = std::fs::remove_file(malformed_xlsx);
 }
 
 #[test]

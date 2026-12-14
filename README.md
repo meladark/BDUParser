@@ -67,6 +67,8 @@ bdu scan bom.json
 bdu scan bom.json --database postgresql://bdu:bdu@localhost:5433/bdu --output-mode json
 bdu scan bom.json --json  # compatibility alias for --output-mode json
 bdu update --output-mode json
+bdu update --xlsx ./vullist.xlsx --database bdu.sqlite
+bdu update --xlsx ./vullist.xlsx --database postgresql://bdu:bdu@localhost:5433/bdu
 bdu report bom.json --output-prefix report --output-mode json
 ```
 
@@ -85,6 +87,11 @@ bdu report bom.json --output-prefix report --output-mode json
 ```bash
 bdu convert --input bom.xml --output-format json --output-mode json > bom.json
 ```
+
+`bdu update` без `--xlsx` скачивает актуальный файл БДУ с сайта через `wget`.
+Флаг `--xlsx` переключает обновление на локальный XLSX-файл и не требует доступа
+к интернету; в обоих режимах используется лист `Уязвимости`. Путь `--database`
+может указывать на SQLite-файл или PostgreSQL URL.
 
 По умолчанию используется локальная SQLite-база `bdu.sqlite`. Путь можно
 передать через `--database`; PostgreSQL выбирается URL с префиксом
