@@ -214,6 +214,20 @@ impl BD {
         self.update_with_stats().await.map(|_| ())
     }
 
+    pub async fn update_with_stats_from_xlsx(
+        &self,
+        xlsx_path: &Path,
+    ) -> Result<BduUpdateStats, String> {
+        let sheet_name = String::from("Уязвимости");
+        let components = xlsx_parser(&xlsx_path.to_path_buf(), &sheet_name).ok_or_else(|| {
+            format!(
+                "Failed to parse local BDU XLSX file {:?}; expected sheet '{}'",
+                xlsx_path, sheet_name
+            )
+        })?;
+        self.upsert_bdu_components(&components).await
+    }
+
     pub async fn update_with_stats(&self) -> Result<BduUpdateStats, String> {
         info!("Starting BDU dataset refresh");
         let tmp_dir = TempDir::new("BDUParser")
@@ -240,19 +254,7 @@ impl BD {
             let _ = tmp_dir.close();
             if let Some(components) = bdu_components {
                 info!("Parsed {} BDU records from XLSX dataset", components.len());
-                if let Some(storage) = &self.storage {
-                    return storage
-                        .upsert_bdu_with_stats(&components)
-                        .await
-                        .map_err(|error| error.to_string());
-                }
-                let new_records = self.upload(&components).await?;
-                Ok(BduUpdateStats {
-                    new_records,
-                    updated_records: 0,
-                    unchanged_records: components.len().saturating_sub(new_records),
-                    total_records: components.len(),
-                })
+                self.upsert_bdu_components(&components).await
             } else {
                 error!("Failed to parse downloaded BDU XLSX dataset");
                 Err("Faild to parse xlsx BDU".to_string())
@@ -267,6 +269,26 @@ impl BD {
             error!("{}", res);
             Err(res)
         }
+    }
+
+    async fn upsert_bdu_components(
+        &self,
+        components: &[Component],
+    ) -> Result<BduUpdateStats, String> {
+        if let Some(storage) = &self.storage {
+            return storage
+                .upsert_bdu_with_stats(components)
+                .await
+                .map_err(|error| error.to_string());
+        }
+
+        let new_records = self.upload(components).await?;
+        Ok(BduUpdateStats {
+            new_records,
+            updated_records: 0,
+            unchanged_records: components.len().saturating_sub(new_records),
+            total_records: components.len(),
+        })
     }
 
     #[allow(dead_code)]
@@ -374,7 +396,7 @@ impl BD {
     }
 
     #[allow(dead_code)]
-    async fn upload(&self, components: &Vec<Component>) -> Result<usize, String> {
+    async fn upload(&self, components: &[Component]) -> Result<usize, String> {
         info!("Uploading {} BDU records to PostgreSQL", components.len());
         self.postgres_client()?
             .batch_execute(
@@ -793,6 +815,8 @@ fn parse_version_fragment(version: Option<&String>, re: &Regex, capture_names: &
 #[cfg(test)]
 mod compatibility_tests {
     use super::BD;
+    use rust_xlsxwriter::Workbook;
+    use sqlx::SqlitePool;
 
     #[allow(dead_code)]
     async fn legacy_update_result_type(database: &BD) -> Result<(), String> {
@@ -801,4 +825,57 @@ mod compatibility_tests {
 
     #[test]
     fn legacy_update_signature_remains_compilable() {}
+
+    #[tokio::test]
+    async fn local_xlsx_update() {
+        let temp_dir = tempdir::TempDir::new("bdu-local-update-test").unwrap();
+        let xlsx_path = temp_dir.path().join("vullist.xlsx");
+        let database_path = temp_dir.path().join("bdu.sqlite");
+        let mut workbook = Workbook::new();
+        let worksheet = workbook.add_worksheet();
+        worksheet.set_name("Уязвимости").unwrap();
+        worksheet.write_string(0, 0, "header").unwrap();
+        worksheet.write_string(1, 0, "header").unwrap();
+        worksheet.write_string(2, 0, "header").unwrap();
+        worksheet.write_string(3, 0, "BDU:2026-0001").unwrap();
+        workbook.save(&xlsx_path).unwrap();
+
+        let database = BD::sqlite(&database_path).await.unwrap();
+        let stats = database
+            .update_with_stats_from_xlsx(&xlsx_path)
+            .await
+            .unwrap();
+        assert_eq!(stats.new_records, 1);
+        assert_eq!(stats.total_records, 1);
+
+        let pool = SqlitePool::connect(&format!("sqlite://{}", database_path.display()))
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_vulnerabilities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn local_xlsx_update_rejects_missing_expected_sheet() {
+        let temp_dir = tempdir::TempDir::new("bdu-local-update-sheet-test").unwrap();
+        let xlsx_path = temp_dir.path().join("vullist.xlsx");
+        let database_path = temp_dir.path().join("bdu.sqlite");
+        let mut workbook = Workbook::new();
+        let worksheet = workbook.add_worksheet();
+        worksheet.write_string(0, 0, "header").unwrap();
+        worksheet.write_string(1, 0, "header").unwrap();
+        worksheet.write_string(2, 0, "header").unwrap();
+        worksheet.write_string(3, 0, "BDU:2026-0001").unwrap();
+        workbook.save(&xlsx_path).unwrap();
+
+        let database = BD::sqlite(&database_path).await.unwrap();
+        let error = database
+            .update_with_stats_from_xlsx(&xlsx_path)
+            .await
+            .unwrap_err();
+        assert!(error.contains("expected sheet 'Уязвимости'"));
+    }
 }

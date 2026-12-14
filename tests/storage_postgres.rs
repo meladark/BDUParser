@@ -1,4 +1,8 @@
-use bdu_parser::storage::{DatabaseConfig, PostgresSchemaKind, Storage, classify_postgres_schema};
+use bdu_parser::{
+    bd::BD,
+    storage::{DatabaseConfig, PostgresSchemaKind, Storage, classify_postgres_schema},
+};
+use rust_xlsxwriter::Workbook;
 use sqlx::{PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
 use std::{error::Error, str::FromStr};
 use streebog::{Digest, Streebog256};
@@ -51,6 +55,76 @@ async fn migrates_legacy_postgres_schema_in_isolated_database() -> Result<(), Bo
         .await?;
     cleanup.close().await;
     result
+}
+
+#[tokio::test]
+#[ignore = "requires a healthy PostgreSQL instance configured with BDU_TEST_DATABASE_URL"]
+async fn imports_local_xlsx_into_isolated_postgres_database() -> Result<(), Box<dyn Error>> {
+    let url = std::env::var("BDU_TEST_DATABASE_URL")
+        .map_err(|_| "BDU_TEST_DATABASE_URL must be set when running this ignored test")?;
+    let database = format!(
+        "bdu_local_xlsx_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    );
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(PgConnectOptions::from_str(&url)?.database("postgres"))
+        .await?;
+    sqlx::query(&format!("CREATE DATABASE \"{database}\""))
+        .execute(&admin)
+        .await?;
+    let isolated_url = database_url(&url, &database);
+    let result = run_local_xlsx_update(&isolated_url).await;
+    admin.close().await;
+
+    let cleanup = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(PgConnectOptions::from_str(&url)?.database("postgres"))
+        .await?;
+    sqlx::query(&format!("DROP DATABASE \"{database}\""))
+        .execute(&cleanup)
+        .await?;
+    cleanup.close().await;
+    result
+}
+
+async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
+    let temp_dir = tempdir::TempDir::new("bdu-postgres-local-xlsx-test")?;
+    let xlsx_path = temp_dir.path().join("vullist.xlsx");
+    let mut workbook = Workbook::new();
+    let worksheet = workbook.add_worksheet();
+    worksheet.set_name("Уязвимости")?;
+    worksheet.write_string(0, 0, "header")?;
+    worksheet.write_string(1, 0, "header")?;
+    worksheet.write_string(2, 0, "header")?;
+    worksheet.write_string(3, 0, "BDU:2026-0001")?;
+    workbook.save(&xlsx_path)?;
+
+    let database = BD::from_database_url(url)
+        .await
+        .map_err(std::io::Error::other)?;
+    let stats = database
+        .update_with_stats_from_xlsx(&xlsx_path)
+        .await
+        .map_err(std::io::Error::other)?;
+    assert_eq!(stats.new_records, 1);
+    assert_eq!(stats.total_records, 1);
+    drop(database);
+
+    let pool = PgPoolOptions::new().max_connections(2).connect(url).await?;
+    let vulnerabilities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_vulnerabilities")
+        .fetch_one(&pool)
+        .await?;
+    let ranges: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_version_ranges")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(vulnerabilities, 1);
+    assert_eq!(ranges, 0);
+    pool.close().await;
+    Ok(())
 }
 
 async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
