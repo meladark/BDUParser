@@ -861,21 +861,51 @@ mod compatibility_tests {
     #[tokio::test]
     async fn local_xlsx_update_rejects_missing_expected_sheet() {
         let temp_dir = tempdir::TempDir::new("bdu-local-update-sheet-test").unwrap();
-        let xlsx_path = temp_dir.path().join("vullist.xlsx");
+        let valid_xlsx_path = temp_dir.path().join("valid-vullist.xlsx");
+        let invalid_xlsx_path = temp_dir.path().join("invalid-vullist.xlsx");
         let database_path = temp_dir.path().join("bdu.sqlite");
-        let mut workbook = Workbook::new();
-        let worksheet = workbook.add_worksheet();
-        worksheet.write_string(0, 0, "header").unwrap();
-        worksheet.write_string(1, 0, "header").unwrap();
-        worksheet.write_string(2, 0, "header").unwrap();
-        worksheet.write_string(3, 0, "BDU:2026-0001").unwrap();
-        workbook.save(&xlsx_path).unwrap();
+        let mut valid_workbook = Workbook::new();
+        let valid_worksheet = valid_workbook.add_worksheet();
+        valid_worksheet.set_name("Уязвимости").unwrap();
+        valid_worksheet.write_string(0, 0, "header").unwrap();
+        valid_worksheet.write_string(1, 0, "header").unwrap();
+        valid_worksheet.write_string(2, 0, "header").unwrap();
+        valid_worksheet.write_string(3, 0, "BDU:2026-0001").unwrap();
+        valid_workbook.save(&valid_xlsx_path).unwrap();
+
+        let mut invalid_workbook = Workbook::new();
+        let invalid_worksheet = invalid_workbook.add_worksheet();
+        invalid_worksheet.write_string(0, 0, "header").unwrap();
+        invalid_worksheet.write_string(1, 0, "header").unwrap();
+        invalid_worksheet.write_string(2, 0, "header").unwrap();
+        invalid_worksheet
+            .write_string(3, 0, "BDU:2026-0002")
+            .unwrap();
+        invalid_workbook.save(&invalid_xlsx_path).unwrap();
 
         let database = BD::sqlite(&database_path).await.unwrap();
+        database
+            .update_with_stats_from_xlsx(&valid_xlsx_path)
+            .await
+            .unwrap();
         let error = database
-            .update_with_stats_from_xlsx(&xlsx_path)
+            .update_with_stats_from_xlsx(&invalid_xlsx_path)
             .await
             .unwrap_err();
         assert!(error.contains("expected sheet 'Уязвимости'"));
+
+        let pool = SqlitePool::connect(&format!("sqlite://{}", database_path.display()))
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_vulnerabilities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let id: String = sqlx::query_scalar("SELECT id FROM bdu_vulnerabilities")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(id, "BDU:2026-0001");
     }
 }
