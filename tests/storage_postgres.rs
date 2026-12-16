@@ -101,6 +101,7 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
     worksheet.write_string(1, 0, "header")?;
     worksheet.write_string(2, 0, "header")?;
     worksheet.write_string(3, 0, "BDU:2026-0001")?;
+    worksheet.write_string(3, 4, "OpenSSL")?;
     workbook.save(&xlsx_path)?;
 
     let database = BD::from_database_url(url)
@@ -121,8 +122,12 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
     let ranges: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_version_ranges")
         .fetch_one(&pool)
         .await?;
+    let aliases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_name_aliases")
+        .fetch_one(&pool)
+        .await?;
     assert_eq!(vulnerabilities, 1);
-    assert_eq!(ranges, 0);
+    assert_eq!(ranges, 1);
+    assert_eq!(aliases, 1);
     pool.close().await;
     Ok(())
 }

@@ -187,6 +187,44 @@ mod tests {
     }
 
     #[test]
+    fn preserves_commas_inside_parenthesized_product_names() {
+        assert_eq!(
+            parse_version_ranges(
+                "до 15 (Rockwell Automation Micrologix 1100 (1763-L16AWA, 1763-L16BBB)), до 16 (Rockwell Automation Micrologix 1400)"
+            ),
+            vec![
+                version(
+                    None,
+                    Some("15"),
+                    None,
+                    false,
+                    "Rockwell Automation Micrologix 1100 (1763-L16AWA, 1763-L16BBB)",
+                ),
+                version(
+                    None,
+                    Some("16"),
+                    None,
+                    false,
+                    "Rockwell Automation Micrologix 1400",
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_unbalanced_parenthesized_ranges() {
+        assert!(parse_version_ranges("до 15 (Unclosed Product, до 16 (Other)").is_empty());
+    }
+
+    #[test]
+    fn keeps_balanced_siblings_before_an_unbalanced_fragment() {
+        assert_eq!(
+            parse_version_ranges("до 1 (Valid), до 2 (Unclosed"),
+            vec![version(None, Some("1"), None, false, "Valid")]
+        );
+    }
+
+    #[test]
     fn xlsx_parser_preserves_source_row_order() {
         let temp_dir = tempdir::TempDir::new("bdu-order-test").unwrap();
         let path = temp_dir.path().join("input.xlsx");
@@ -246,7 +284,38 @@ mod tests {
 
 /// Parses the comma-separated version range cells used by the BDU workbook.
 pub(crate) fn parse_version_ranges(cell: &str) -> Vec<Version> {
-    cell.split(", ").filter_map(parse_version_range).collect()
+    split_version_ranges(cell)
+        .into_iter()
+        .filter_map(parse_version_range)
+        .collect()
+}
+
+fn split_version_ranges(cell: &str) -> Vec<&str> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    let mut depth: usize = 0;
+    let mut valid = true;
+
+    for (index, character) in cell.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' => valid = false,
+            ',' if depth == 0 => {
+                if valid {
+                    ranges.push(cell[start..index].trim());
+                }
+                start = index + character.len_utf8();
+                valid = true;
+            }
+            _ => {}
+        }
+    }
+
+    if valid && depth == 0 {
+        ranges.push(cell[start..].trim());
+    }
+    ranges
 }
 
 fn parse_version_range(value: &str) -> Option<Version> {

@@ -18,6 +18,7 @@ use typst::{
 pub mod bd;
 mod bdu;
 pub mod cyclonedx;
+mod matching;
 mod sbom5;
 pub mod storage;
 
@@ -774,6 +775,43 @@ where
         .collect()
 }
 
+fn truncate_excel_cell(value: &str) -> String {
+    let mut sanitized = String::new();
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'_' && bytes.get(index + 1) == Some(&b'x') {
+            let valid_escape = index + 7 <= bytes.len()
+                && bytes[index + 2..index + 6]
+                    .iter()
+                    .all(u8::is_ascii_hexdigit)
+                && bytes[index + 6] == b'_';
+            if !valid_escape {
+                sanitized.push_str("_ x");
+                index += 2;
+                continue;
+            }
+        }
+
+        let character = value[index..]
+            .chars()
+            .next()
+            .expect("cell index must be a character boundary");
+        sanitized.push(character);
+        index += character.len_utf8();
+    }
+
+    if sanitized.len() <= 32_767 {
+        return sanitized;
+    }
+
+    let mut end = 32_767;
+    while !sanitized.is_char_boundary(end) {
+        end -= 1;
+    }
+    sanitized[..end].to_string()
+}
+
 /// Сгенерировать Excel отчет по полученным багам от `self.find`.
 ///
 /// # Arguments
@@ -818,40 +856,72 @@ pub fn get_excel(bugs: Vec<Bugs>, name: &String) -> Result<(), String> {
         let source_sites = bug.vuln.source_sites.clone().unwrap_or_default().join("\n");
 
         worksheet
-            .write_string(row, 0, &bug.component.name)
+            .write_string(row, 0, truncate_excel_cell(&bug.component.name))
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 1, bug.component.version.as_deref().unwrap_or(""))
+            .write_string(
+                row,
+                1,
+                truncate_excel_cell(bug.component.version.as_deref().unwrap_or("")),
+            )
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 2, &bug.vuln.id)
+            .write_string(row, 2, truncate_excel_cell(&bug.vuln.id))
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 3, bug.vuln.name_vuln.as_deref().unwrap_or(""))
+            .write_string(
+                row,
+                3,
+                truncate_excel_cell(bug.vuln.name_vuln.as_deref().unwrap_or("")),
+            )
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 4, &vulnerable_versions)
+            .write_string(row, 4, truncate_excel_cell(&vulnerable_versions))
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 5, bug.vuln.date.as_deref().unwrap_or(""))
+            .write_string(
+                row,
+                5,
+                truncate_excel_cell(bug.vuln.date.as_deref().unwrap_or("")),
+            )
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 6, bug.vuln.severity.as_deref().unwrap_or(""))
+            .write_string(
+                row,
+                6,
+                truncate_excel_cell(bug.vuln.severity.as_deref().unwrap_or("")),
+            )
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 7, bug.vuln.exploit.as_deref().unwrap_or(""))
+            .write_string(
+                row,
+                7,
+                truncate_excel_cell(bug.vuln.exploit.as_deref().unwrap_or("")),
+            )
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 8, bug.vuln.fix.as_deref().unwrap_or(""))
+            .write_string(
+                row,
+                8,
+                truncate_excel_cell(bug.vuln.fix.as_deref().unwrap_or("")),
+            )
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 9, bug.vuln.desc_vuln.as_deref().unwrap_or(""))
+            .write_string(
+                row,
+                9,
+                truncate_excel_cell(bug.vuln.desc_vuln.as_deref().unwrap_or("")),
+            )
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 10, &source_sites)
+            .write_string(row, 10, truncate_excel_cell(&source_sites))
             .map_err(|e| e.to_string())?;
         worksheet
-            .write_string(row, 11, bug.vuln.info.as_deref().unwrap_or(""))
+            .write_string(
+                row,
+                11,
+                truncate_excel_cell(bug.vuln.info.as_deref().unwrap_or("")),
+            )
             .map_err(|e| e.to_string())?;
     }
 

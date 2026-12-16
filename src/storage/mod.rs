@@ -46,6 +46,7 @@ pub struct StoredSbom {
 pub(crate) struct StoredBug {
     pub component: BomComponent,
     pub vuln: crate::bdu::Component,
+    pub matched_range: crate::bdu::Version,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
