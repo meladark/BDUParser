@@ -325,15 +325,9 @@ impl BD {
                 .map_err(|error| error.to_string())?;
             return Ok(bugs
                 .into_iter()
-                .map(|bug| {
-                    let mut vuln = bug.vuln;
-                    let mut matched_range = bug.matched_range;
-                    matched_range.name = bug.component.name.clone();
-                    vuln.versions = vec![matched_range];
-                    Bugs {
-                        component: bom_component_to_sbom(&bug.component),
-                        vuln,
-                    }
+                .map(|bug| Bugs {
+                    component: bom_component_to_sbom(&bug.component),
+                    vuln: bug.vuln,
                 })
                 .collect());
         }

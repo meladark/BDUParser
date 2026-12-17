@@ -2,6 +2,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 
 use super::{StorageError, streebog256_hex};
+use crate::matching::normalize_name;
 
 pub(crate) async fn migrate_intermediate(pool: &PgPool) -> Result<(), StorageError> {
     let mut transaction = pool.begin().await?;
@@ -84,10 +85,11 @@ pub(crate) async fn migrate_legacy(
             continue;
         };
         sqlx::query(
-            "INSERT INTO bdu_version_ranges (bdu_id, name, from_version, to_version, only_version, inclusive, from_major, from_minor, from_patch, to_major, to_minor, to_patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING",
+            "INSERT INTO bdu_version_ranges (bdu_id, name, normalized_name, from_version, to_version, only_version, inclusive, from_major, from_minor, from_patch, to_major, to_minor, to_patch) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT DO NOTHING",
         )
         .bind(row.try_get::<String, _>("id_bdu")?)
-        .bind(name)
+        .bind(&name)
+        .bind(normalize_name(&name))
         .bind(normalize_bound(row.try_get::<Option<String>, _>("from")?))
         .bind(normalize_bound(row.try_get::<Option<String>, _>("to")?))
         .bind(normalize_bound(row.try_get::<Option<String>, _>("only")?))

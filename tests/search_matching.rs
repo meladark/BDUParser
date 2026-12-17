@@ -84,17 +84,43 @@ async fn matches_normalized_and_purl_candidates_without_near_name_false_positive
             "BDU:vendor-widget".to_string(),
         ])
     );
-    for finding in &database.find(&sbom, false).await.unwrap() {
+    let ranged_findings = database.find(&sbom, false).await.unwrap();
+    for finding in &ranged_findings {
         assert!(!finding.vuln.versions.is_empty());
-        assert_eq!(finding.vuln.versions[0].name, finding.component.name);
+        let expected_name = match finding.vuln.id.as_str() {
+            "BDU:openssl" => "OpenSSL",
+            "BDU:backports" => "backports.tarfile",
+            "BDU:vendor-widget" => "Widget",
+            id => panic!("unexpected vulnerability {id}"),
+        };
+        assert_eq!(finding.vuln.versions[0].name, expected_name);
     }
 
     let full_findings = database.find(&sbom, true).await.unwrap();
     let full_ids = full_findings
-        .into_iter()
-        .map(|finding| finding.vuln.id)
+        .iter()
+        .map(|finding| finding.vuln.id.clone())
         .collect::<HashSet<_>>();
     assert_eq!(full_ids, ids);
+    let ranged_payloads = ranged_findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.vuln.id.clone(),
+                serde_json::to_string(&finding.vuln).unwrap(),
+            )
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let full_payloads = full_findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.vuln.id.clone(),
+                serde_json::to_string(&finding.vuln).unwrap(),
+            )
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(ranged_payloads, full_payloads);
 }
 
 #[tokio::test]

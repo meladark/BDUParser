@@ -177,7 +177,7 @@ fn parse_version_tokens(version: &str) -> Option<Vec<VersionToken>> {
             current.push(character.to_ascii_lowercase());
         } else if matches!(
             character,
-            '.' | '-' | '_' | '+' | ':' | '~' | '(' | ')' | ' ' | '\t' | '–' | '—'
+            '.' | '-' | '_' | '+' | ':' | '~' | '(' | ')' | '–' | '—'
         ) {
             if character == '(' {
                 parenthesis_depth += 1;
@@ -254,7 +254,9 @@ fn compare_version_tokens(left: &[VersionToken], right: &[VersionToken]) -> Orde
         let ordering = match (left, right) {
             (VersionToken::Number(left), VersionToken::Number(right)) => left.cmp(right),
             (VersionToken::Text(left), VersionToken::Text(right)) => left.cmp(right),
-            (VersionToken::Separator(left), VersionToken::Separator(right)) => left.cmp(right),
+            (VersionToken::Separator(left), VersionToken::Separator(right)) => {
+                compare_version_separators(*left, *right)
+            }
             (VersionToken::Separator(_), _) => Ordering::Less,
             (_, VersionToken::Separator(_)) => Ordering::Greater,
             (VersionToken::Text(_), VersionToken::Number(_)) => Ordering::Greater,
@@ -282,6 +284,14 @@ fn compare_version_tokens(left: &[VersionToken], right: &[VersionToken]) -> Orde
             _ => Ordering::Less,
         },
         (Some(_), Some(_)) => left.len().cmp(&right.len()),
+    }
+}
+
+fn compare_version_separators(left: char, right: char) -> Ordering {
+    match (left == '~', right == '~') {
+        (true, true) | (false, false) => left.cmp(&right),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
     }
 }
 
@@ -552,6 +562,11 @@ mod tests {
             compare_versions("1.0~rc1", "1.0"),
             Some(std::cmp::Ordering::Less)
         );
+        assert_eq!(
+            compare_versions("1.0~rc1", "1.0-rc1"),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(compare_versions("1 2", "1.2"), None);
         assert_eq!(
             compare_versions("3.0.0", "3"),
             Some(std::cmp::Ordering::Equal)

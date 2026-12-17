@@ -41,6 +41,7 @@ impl SqliteStorage {
             .connect_with(options)
             .await?;
         MIGRATOR.run(&pool).await?;
+        rebuild_missing_bdu_aliases(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -411,6 +412,41 @@ async fn rebuild_bdu_aliases_for_records(
     Ok(())
 }
 
+async fn rebuild_missing_bdu_aliases(pool: &SqlitePool) -> Result<(), StorageError> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT v.id, v.raw_json FROM bdu_vulnerabilities v WHERE EXISTS (SELECT 1 FROM bdu_version_ranges r WHERE r.bdu_id = v.id) AND NOT EXISTS (SELECT 1 FROM bdu_name_aliases a WHERE a.bdu_id = v.id AND a.range_id IS NOT NULL)",
+    )
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let records = rows
+        .into_iter()
+        .map(|(_, raw_json)| serde_json::from_str::<BduComponent>(&raw_json))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut transaction = pool.begin().await?;
+    for record in &records {
+        let ranges = sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, name FROM bdu_version_ranges WHERE bdu_id = ?",
+        )
+        .bind(&record.id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        for (range_id, name) in ranges {
+            sqlx::query("UPDATE bdu_version_ranges SET normalized_name = ? WHERE id = ?")
+                .bind(crate::matching::normalize_name(&name))
+                .bind(range_id)
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    rebuild_bdu_aliases_for_records(&mut transaction, &records).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
 async fn insert_range(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     bdu_id: &str,
@@ -549,6 +585,57 @@ mod tests {
         .unwrap();
         assert_eq!(updated_range.0.as_deref(), Some("4.0"));
         assert_eq!(updated_range.1, None);
+
+        drop(storage);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn rebuilds_missing_bdu_aliases_when_reopening_a_legacy_database() {
+        let path = PathBuf::from(format!(
+            "{}/bdu-storage-legacy-aliases-{}.sqlite",
+            std::env::temp_dir().display(),
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let storage = SqliteStorage::open(path.clone()).await.unwrap();
+        storage
+            .upsert_bdu_with_stats(&[bdu_record(
+                "BDU:openssl",
+                "OpenSSL",
+                vec![Version {
+                    only: Some("3.0.0".to_string()),
+                    name: "OpenSSL".to_string(),
+                    ..Default::default()
+                }],
+            )])
+            .await
+            .unwrap();
+        drop(storage);
+
+        let pool = SqlitePool::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM bdu_name_aliases")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let storage = SqliteStorage::open(path.clone()).await.unwrap();
+        let mut document = sbom();
+        document.components = vec![BomComponent {
+            bom_ref: None,
+            group: None,
+            name: "openssl".to_string(),
+            version: Some("3.0.0".to_string()),
+            purl: None,
+            raw: json!({"name": "openssl", "version": "3.0.0"}),
+        }];
+        let saved = storage.save_sbom(b"legacy-alias", &document).await.unwrap();
+        let findings = storage.find_bugs(saved.id, false).await.unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].vuln.id, "BDU:openssl");
 
         drop(storage);
         let _ = std::fs::remove_file(path);

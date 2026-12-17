@@ -101,6 +101,7 @@ impl PostgresStorage {
                 return Err(error);
             }
         }
+        rebuild_missing_bdu_aliases(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -489,6 +490,41 @@ async fn rebuild_bdu_aliases_for_records(
         insert.push(" ON CONFLICT (range_id, normalized_alias, source) DO NOTHING");
         insert.build().execute(&mut **transaction).await?;
     }
+    Ok(())
+}
+
+async fn rebuild_missing_bdu_aliases(pool: &PgPool) -> Result<(), StorageError> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT v.id, v.raw_json FROM bdu_vulnerabilities v WHERE EXISTS (SELECT 1 FROM bdu_version_ranges r WHERE r.bdu_id = v.id) AND NOT EXISTS (SELECT 1 FROM bdu_name_aliases a WHERE a.bdu_id = v.id AND a.range_id IS NOT NULL)",
+    )
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let records = rows
+        .into_iter()
+        .map(|(_, raw_json)| serde_json::from_str::<BduComponent>(&raw_json))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut transaction = pool.begin().await?;
+    for record in &records {
+        let ranges = sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, name FROM bdu_version_ranges WHERE bdu_id = $1",
+        )
+        .bind(&record.id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        for (range_id, name) in ranges {
+            sqlx::query("UPDATE bdu_version_ranges SET normalized_name = $1 WHERE id = $2")
+                .bind(crate::matching::normalize_name(&name))
+                .bind(range_id)
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    rebuild_bdu_aliases_for_records(&mut transaction, &records).await?;
+    transaction.commit().await?;
     Ok(())
 }
 
