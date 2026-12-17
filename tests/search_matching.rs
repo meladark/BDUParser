@@ -1,6 +1,6 @@
 use std::{collections::HashSet, path::PathBuf};
 
-use bdu_parser::bd::BD;
+use bdu_parser::{bd::BD, get_txt};
 use rust_xlsxwriter::Workbook;
 use serde_json::json;
 use sqlx::SqlitePool;
@@ -125,6 +125,16 @@ async fn matches_normalized_and_purl_candidates_without_near_name_false_positive
         })
         .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(ranged_payloads, full_payloads);
+
+    let report_findings = database.find_for_reports(&sbom, false).await.unwrap();
+    let report_name = temp_dir
+        .path()
+        .join("alias-report")
+        .to_string_lossy()
+        .into_owned();
+    get_txt(&report_findings, &report_name).unwrap();
+    let report = std::fs::read_to_string(format!("{report_name}.txt")).unwrap();
+    assert!(report.contains("Уязвима только версия 1.2.0"));
 }
 
 #[tokio::test]

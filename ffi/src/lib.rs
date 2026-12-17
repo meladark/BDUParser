@@ -249,7 +249,7 @@ pub extern "C" fn bdu_parser_generate_reports(
         runtime.block_on(async move {
             let db = BD::new(&postgres_url).await?;
             let components = load_sbom_components(&sbom_path)?;
-            let vulns = db.find(&sbom_path, full).await?;
+            let vulns = db.find_for_reports(&sbom_path, full).await?;
             let count = vulns.len();
 
             if count == 0 {
@@ -297,7 +297,7 @@ pub extern "C" fn bdu_parser_generate_reports_database(
         runtime.block_on(async move {
             let db = BD::from_database_url(&database_url).await?;
             let components = load_sbom_components(&sbom_path)?;
-            let vulns = db.find(&sbom_path, full).await?;
+            let vulns = db.find_for_reports(&sbom_path, full).await?;
             let count = vulns.len();
 
             if count == 0 {

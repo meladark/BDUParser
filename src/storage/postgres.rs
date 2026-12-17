@@ -214,14 +214,18 @@ impl PostgresStorage {
         &self,
         records: &[BduComponent],
     ) -> Result<BduUpdateStats, StorageError> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(BDU_ALIAS_BACKFILL_LOCK_KEY)
+            .execute(&mut *transaction)
+            .await?;
         let existing_alias_ids = sqlx::query_scalar::<_, String>(
             "SELECT DISTINCT bdu_id FROM bdu_name_aliases WHERE range_id IS NOT NULL",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *transaction)
         .await?
         .into_iter()
         .collect::<HashSet<_>>();
-        let mut transaction = self.pool.begin().await?;
         let mut alias_records = Vec::new();
         let mut stats = BduUpdateStats {
             new_records: 0,

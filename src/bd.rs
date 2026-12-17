@@ -9,7 +9,7 @@ use crate::{
     bdu::{self, Component, xlsx_parser},
     cyclonedx::{self, BomComponent, ParsedBom},
     sbom5,
-    storage::{BduUpdateStats, DatabaseConfig, Storage},
+    storage::{BduUpdateStats, DatabaseConfig, Storage, StoredBug},
 };
 use log::{debug, error, info};
 use postgres::types::Json;
@@ -393,6 +393,49 @@ impl BD {
             sbom_id
         );
         self.find_bug_bd_one_query(sbom_id, full).await
+    }
+
+    /// Find vulnerabilities with the matched range prepared for report rendering.
+    ///
+    /// The public `find` method preserves the original BDU JSON payload. Reports
+    /// need the selected range under the SBOM component name so alias matches
+    /// remain visible in their vulnerable-version fields.
+    pub async fn find_for_reports(
+        &self,
+        sbom_path: &String,
+        full: bool,
+    ) -> Result<Vec<Bugs>, String> {
+        let Some(storage) = &self.storage else {
+            return self.find(sbom_path, full).await;
+        };
+        let source = fs::read(sbom_path)
+            .map_err(|error| format!("Failed to read SBOM {}: {}", sbom_path, error))?;
+        let parsed = cyclonedx::parse_path(Path::new(sbom_path)).map_err(|error| {
+            let message = format!("Failed to normalize SBOM file {}: {}", sbom_path, error);
+            error!("{}", message);
+            message
+        })?;
+        let stored = storage
+            .save_sbom(&source, &parsed)
+            .await
+            .map_err(|error| error.to_string())?;
+        let bugs = storage
+            .find_bugs(stored.id, full)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(bugs
+            .into_iter()
+            .map(|bug: StoredBug| {
+                let mut vuln = bug.vuln;
+                let mut matched_range = bug.matched_range;
+                matched_range.name = bug.component.name.clone();
+                vuln.versions = vec![matched_range];
+                Bugs {
+                    component: bom_component_to_sbom(&bug.component),
+                    vuln,
+                }
+            })
+            .collect())
     }
 
     #[allow(dead_code)]
