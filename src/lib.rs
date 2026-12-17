@@ -776,40 +776,7 @@ where
 }
 
 fn truncate_excel_cell(value: &str) -> String {
-    let mut sanitized = String::new();
-    let bytes = value.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'_' && bytes.get(index + 1) == Some(&b'x') {
-            let valid_escape = index + 7 <= bytes.len()
-                && bytes[index + 2..index + 6]
-                    .iter()
-                    .all(u8::is_ascii_hexdigit)
-                && bytes[index + 6] == b'_';
-            if !valid_escape {
-                sanitized.push_str("_ x");
-                index += 2;
-                continue;
-            }
-        }
-
-        let character = value[index..]
-            .chars()
-            .next()
-            .expect("cell index must be a character boundary");
-        sanitized.push(character);
-        index += character.len_utf8();
-    }
-
-    if sanitized.len() <= 32_767 {
-        return sanitized;
-    }
-
-    let mut end = 32_767;
-    while !sanitized.is_char_boundary(end) {
-        end -= 1;
-    }
-    sanitized[..end].to_string()
+    value.chars().take(32_767).collect()
 }
 
 /// Сгенерировать Excel отчет по полученным багам от `self.find`.

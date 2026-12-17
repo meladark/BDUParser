@@ -220,10 +220,12 @@ impl SqliteStorage {
         document_id: i64,
         full: bool,
     ) -> Result<Vec<StoredBug>, StorageError> {
-        let query = "SELECT sc.raw_json, bv.raw_json, sc.version, vr.name, vr.from_version, vr.to_version, vr.only_version, vr.inclusive FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON (sc.name = vr.name OR EXISTS (SELECT 1 FROM sbom_component_aliases sa INNER JOIN bdu_name_aliases ba ON sa.normalized_candidate = ba.normalized_alias WHERE sa.component_id = sc.id AND ba.range_id = vr.id)) INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = ? ORDER BY sc.name, sc.version";
+        let query = "SELECT sc.id, sc.raw_json, bv.id, bv.raw_json, sc.version, vr.name, vr.from_version, vr.to_version, vr.only_version, vr.inclusive FROM sbom_components sc INNER JOIN bdu_version_ranges vr ON (sc.name = vr.name OR EXISTS (SELECT 1 FROM sbom_component_aliases sa INNER JOIN bdu_name_aliases ba ON sa.normalized_candidate = ba.normalized_alias WHERE sa.component_id = sc.id AND ba.range_id = vr.id)) INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = ? ORDER BY sc.name, sc.version";
         let rows = sqlx::query_as::<
             _,
             (
+                i64,
+                String,
                 String,
                 String,
                 Option<String>,
@@ -240,7 +242,18 @@ impl SqliteStorage {
         let mut seen = HashSet::new();
         rows.into_iter()
             .filter_map(
-                |(component, vulnerability, version, range_name, from, to, only, inclusive)| {
+                |(
+                    component_id,
+                    component,
+                    vulnerability_id,
+                    vulnerability,
+                    version,
+                    range_name,
+                    from,
+                    to,
+                    only,
+                    inclusive,
+                )| {
                     if full
                         || version_matches(
                             version.as_deref(),
@@ -250,7 +263,7 @@ impl SqliteStorage {
                             inclusive,
                         )
                     {
-                        if !seen.insert((component.clone(), vulnerability.clone())) {
+                        if !seen.insert((component_id, vulnerability_id)) {
                             return None;
                         }
                         Some((|| {
@@ -783,6 +796,54 @@ mod tests {
         }];
         let saved = storage.save_sbom(b"overlap", &document).await.unwrap();
         assert_eq!(storage.find_bugs(saved.id, false).await.unwrap().len(), 1);
+
+        drop(storage);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn duplicate_component_rows_return_distinct_findings() {
+        let path = PathBuf::from(format!(
+            "{}/bdu-storage-duplicate-components-{}.sqlite",
+            std::env::temp_dir().display(),
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let storage = SqliteStorage::open(path.clone()).await.unwrap();
+        storage
+            .upsert_bdu_with_stats(&[bdu_record(
+                "BDU:openssl",
+                "OpenSSL",
+                vec![Version {
+                    name: "OpenSSL".to_string(),
+                    ..Default::default()
+                }],
+            )])
+            .await
+            .unwrap();
+        let component = BomComponent {
+            bom_ref: None,
+            group: None,
+            name: "openssl".to_string(),
+            version: Some("1.0.0".to_string()),
+            purl: None,
+            raw: json!({"name": "openssl", "version": "1.0.0"}),
+        };
+        let document = ParsedBom {
+            components: vec![component.clone(), component],
+            ..sbom()
+        };
+        let saved = storage
+            .save_sbom(b"duplicate-components", &document)
+            .await
+            .unwrap();
+        let findings = storage.find_bugs(saved.id, false).await.unwrap();
+        assert_eq!(findings.len(), 2);
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.vuln.id == "BDU:openssl")
+        );
 
         drop(storage);
         let _ = std::fs::remove_file(path);

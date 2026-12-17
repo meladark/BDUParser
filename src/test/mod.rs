@@ -253,7 +253,25 @@ mod test {
             "Excel generation must not panic on long Unicode"
         );
         result.unwrap().expect("failed to create long Excel report");
-        assert!(std::path::Path::new(&report_path).exists());
+        let mut workbook: Xlsx<_> =
+            open_workbook(&report_path).expect("failed to open xlsx report");
+        let range = workbook
+            .worksheet_range("Report")
+            .expect("failed to read report sheet");
+        let vulnerable_versions = range
+            .get_value((1, 4))
+            .expect("missing vulnerable versions")
+            .to_string();
+        assert_eq!(vulnerable_versions.chars().count(), 32_767);
+        assert!(vulnerable_versions.starts_with("Уязвима только версия "));
+        assert!(vulnerable_versions.ends_with('п'));
+        assert_eq!(
+            range
+                .get_value((1, 11))
+                .expect("missing additional info")
+                .to_string(),
+            "_xorg.html _xпроверка"
+        );
         fs::remove_file(report_path).expect("failed to delete xlsx report");
     }
 

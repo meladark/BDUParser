@@ -153,6 +153,7 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
             "specVersion": "1.7",
             "version": 1,
             "components": [
+                {"bom-ref": "duplicate-openssl", "name": "openssl", "version": "3.0.0"},
                 {"name": "openssl", "version": "3.0.0"},
                 {"name": "generated-name", "version": "1.2.0", "purl": "pkg:pypi/backports.tarfile@1.2.0"},
                 {"group": "Acme Corp", "name": "Widget", "version": "1.0"},
@@ -170,7 +171,7 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
         .iter()
         .map(|finding| finding.vuln.id.clone())
         .collect::<HashSet<_>>();
-    assert_eq!(findings.len(), 4);
+    assert_eq!(findings.len(), 5);
     assert_eq!(
         finding_ids,
         HashSet::from([

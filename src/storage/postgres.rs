@@ -306,10 +306,12 @@ impl PostgresStorage {
         document_id: i64,
         full: bool,
     ) -> Result<Vec<StoredBug>, StorageError> {
-        let query = "SELECT sc.raw_json, bv.raw_json, sc.version, vr.name, vr.from_version, vr.to_version, vr.only_version, vr.inclusive FROM bdu_sbom_components sc INNER JOIN bdu_version_ranges vr ON (sc.name = vr.name OR EXISTS (SELECT 1 FROM bdu_sbom_component_aliases sa INNER JOIN bdu_name_aliases ba ON sa.normalized_candidate = ba.normalized_alias WHERE sa.component_id = sc.id AND ba.range_id = vr.id)) INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 ORDER BY sc.name, sc.version";
+        let query = "SELECT sc.id, sc.raw_json, bv.id, bv.raw_json, sc.version, vr.name, vr.from_version, vr.to_version, vr.only_version, vr.inclusive FROM bdu_sbom_components sc INNER JOIN bdu_version_ranges vr ON (sc.name = vr.name OR EXISTS (SELECT 1 FROM bdu_sbom_component_aliases sa INNER JOIN bdu_name_aliases ba ON sa.normalized_candidate = ba.normalized_alias WHERE sa.component_id = sc.id AND ba.range_id = vr.id)) INNER JOIN bdu_vulnerabilities bv ON vr.bdu_id = bv.id WHERE sc.document_id = $1 ORDER BY sc.name, sc.version";
         let rows = sqlx::query_as::<
             _,
             (
+                i64,
+                String,
                 String,
                 String,
                 Option<String>,
@@ -326,7 +328,18 @@ impl PostgresStorage {
         let mut seen = HashSet::new();
         rows.into_iter()
             .filter_map(
-                |(component, vulnerability, version, range_name, from, to, only, inclusive)| {
+                |(
+                    component_id,
+                    component,
+                    vulnerability_id,
+                    vulnerability,
+                    version,
+                    range_name,
+                    from,
+                    to,
+                    only,
+                    inclusive,
+                )| {
                     if full
                         || version_matches(
                             version.as_deref(),
@@ -336,7 +349,7 @@ impl PostgresStorage {
                             inclusive,
                         )
                     {
-                        if !seen.insert((component.clone(), vulnerability.clone())) {
+                        if !seen.insert((component_id, vulnerability_id)) {
                             return None;
                         }
                         Some((|| {
