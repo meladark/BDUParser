@@ -32,6 +32,9 @@ fn write_bdu_fixture(path: &std::path::Path) {
     worksheet.write_string(5, 3, "Acme Corp").unwrap();
     worksheet.write_string(5, 4, "Widget").unwrap();
     worksheet.write_string(5, 5, "1.0 (Widget)").unwrap();
+    worksheet.write_string(6, 0, "BDU:npm-core").unwrap();
+    worksheet.write_string(6, 4, "core").unwrap();
+    worksheet.write_string(6, 5, "1.0.0 (core)").unwrap();
 
     workbook.save(path).unwrap();
 }
@@ -47,7 +50,8 @@ fn write_sbom_fixture(path: &std::path::Path) {
                 {"name": "openssl", "version": "3.0.0"},
                 {"name": "not-openssl", "version": "3.0.0"},
                 {"name": "generated-name", "version": "1.2.0", "purl": "pkg:pypi/backports.tarfile@1.2.0"},
-                {"group": "Acme Corp", "name": "Widget", "version": "1.0"}
+                {"group": "Acme Corp", "name": "Widget", "version": "1.0"},
+                {"name": "angular-wrapper", "version": "1.0.0", "purl": "pkg:npm/%40angular/core@1.0.0"}
             ]
         }))
         .unwrap(),

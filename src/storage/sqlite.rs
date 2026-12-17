@@ -414,7 +414,7 @@ async fn rebuild_bdu_aliases_for_records(
 
 async fn rebuild_missing_bdu_aliases(pool: &SqlitePool) -> Result<(), StorageError> {
     let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT v.id, v.raw_json FROM bdu_vulnerabilities v WHERE EXISTS (SELECT 1 FROM bdu_version_ranges r WHERE r.bdu_id = v.id) AND NOT EXISTS (SELECT 1 FROM bdu_name_aliases a WHERE a.bdu_id = v.id AND a.range_id IS NOT NULL)",
+        "SELECT v.id, v.raw_json FROM bdu_vulnerabilities v WHERE EXISTS (SELECT 1 FROM bdu_version_ranges r WHERE r.bdu_id = v.id AND NOT EXISTS (SELECT 1 FROM bdu_name_aliases a WHERE a.range_id = r.id))",
     )
     .fetch_all(pool)
     .await?;
@@ -603,11 +603,18 @@ mod tests {
             .upsert_bdu_with_stats(&[bdu_record(
                 "BDU:openssl",
                 "OpenSSL",
-                vec![Version {
-                    only: Some("3.0.0".to_string()),
-                    name: "OpenSSL".to_string(),
-                    ..Default::default()
-                }],
+                vec![
+                    Version {
+                        only: Some("3.0.0".to_string()),
+                        name: "OpenSSL".to_string(),
+                        ..Default::default()
+                    },
+                    Version {
+                        only: Some("99.0.0".to_string()),
+                        name: "Unrelated Product".to_string(),
+                        ..Default::default()
+                    },
+                ],
             )])
             .await
             .unwrap();
@@ -616,7 +623,9 @@ mod tests {
         let pool = SqlitePool::connect(&format!("sqlite://{}", path.display()))
             .await
             .unwrap();
-        sqlx::query("DELETE FROM bdu_name_aliases")
+        sqlx::query(
+            "DELETE FROM bdu_name_aliases WHERE range_id = (SELECT id FROM bdu_version_ranges WHERE name = 'Unrelated Product')",
+        )
             .execute(&pool)
             .await
             .unwrap();
@@ -627,8 +636,8 @@ mod tests {
         document.components = vec![BomComponent {
             bom_ref: None,
             group: None,
-            name: "openssl".to_string(),
-            version: Some("3.0.0".to_string()),
+            name: "unrelated product".to_string(),
+            version: Some("99.0.0".to_string()),
             purl: None,
             raw: json!({"name": "openssl", "version": "3.0.0"}),
         }];
@@ -636,6 +645,7 @@ mod tests {
         let findings = storage.find_bugs(saved.id, false).await.unwrap();
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].vuln.id, "BDU:openssl");
+        assert_eq!(findings[0].matched_range.name, "Unrelated Product");
 
         drop(storage);
         let _ = std::fs::remove_file(path);

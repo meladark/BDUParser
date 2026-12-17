@@ -124,6 +124,27 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
         .map_err(std::io::Error::other)?;
     assert_eq!(stats.new_records, 4);
     assert_eq!(stats.total_records, 4);
+    drop(database);
+
+    let pool = PgPoolOptions::new().max_connections(2).connect(url).await?;
+    sqlx::query("DELETE FROM bdu_name_aliases")
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+
+    let first = Storage::open(DatabaseConfig::Postgres {
+        url: url.to_owned(),
+    });
+    let second = Storage::open(DatabaseConfig::Postgres {
+        url: url.to_owned(),
+    });
+    let (first, second) = tokio::join!(first, second);
+    first?;
+    second?;
+
+    let database = BD::from_database_url(url)
+        .await
+        .map_err(std::io::Error::other)?;
     let sbom_path = temp_dir.path().join("bom.json");
     std::fs::write(
         &sbom_path,
@@ -149,6 +170,7 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
         .iter()
         .map(|finding| finding.vuln.id.clone())
         .collect::<HashSet<_>>();
+    assert_eq!(findings.len(), 4);
     assert_eq!(
         finding_ids,
         HashSet::from([
@@ -310,7 +332,13 @@ async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
 
     let temp_dir = tempdir::TempDir::new("bdu-postgres-legacy-match")?;
     let sbom_path = temp_dir.path().join("bom.json");
-    std::fs::write(&sbom_path, LEGACY_SOURCE.replace("1.0.0", "1.5.0"))?;
+    let normalized_match_source = serde_json::json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "version": 1,
+        "components": [{"name": "Demo", "version": "1.5.0"}]
+    });
+    std::fs::write(&sbom_path, normalized_match_source.to_string())?;
     let database = BD::from_database_url(url)
         .await
         .map_err(std::io::Error::other)?;

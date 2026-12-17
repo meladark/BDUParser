@@ -109,9 +109,14 @@ enum VersionToken {
 }
 
 pub(crate) fn compare_versions(left: &str, right: &str) -> Option<Ordering> {
-    let left = normalize_version_tokens(parse_version_tokens(left)?);
-    let right = normalize_version_tokens(parse_version_tokens(right)?);
-    Some(compare_version_tokens(&left, &right))
+    let (left_epoch, left) = parse_epoch(parse_version_tokens(left)?)?;
+    let (right_epoch, right) = parse_epoch(parse_version_tokens(right)?)?;
+    Some(left_epoch.cmp(&right_epoch).then_with(|| {
+        compare_version_tokens(
+            &normalize_version_tokens(left),
+            &normalize_version_tokens(right),
+        )
+    }))
 }
 
 pub(crate) fn version_matches(
@@ -149,10 +154,10 @@ pub(crate) fn version_matches(
 }
 
 fn parse_version_tokens(version: &str) -> Option<Vec<VersionToken>> {
-    let version = version
-        .trim()
-        .strip_prefix(['v', 'V'])
-        .unwrap_or(version.trim());
+    if version != version.trim() {
+        return None;
+    }
+    let version = version.strip_prefix(['v', 'V']).unwrap_or(version);
     if version.is_empty() || !version.chars().next()?.is_ascii_digit() {
         return None;
     }
@@ -218,6 +223,31 @@ fn parse_version_tokens(version: &str) -> Option<Vec<VersionToken>> {
         return None;
     }
     (!tokens.is_empty()).then_some(tokens)
+}
+
+fn parse_epoch(mut tokens: Vec<VersionToken>) -> Option<(u64, Vec<VersionToken>)> {
+    let Some(epoch_index) = tokens
+        .iter()
+        .position(|token| matches!(token, VersionToken::Separator(':')))
+    else {
+        return Some((0, tokens));
+    };
+    if epoch_index != 1 || !matches!(tokens.first(), Some(VersionToken::Number(_))) {
+        return None;
+    }
+    let epoch = match tokens.remove(0) {
+        VersionToken::Number(epoch) => epoch,
+        _ => return None,
+    };
+    tokens.remove(0);
+    if tokens.is_empty()
+        || tokens
+            .iter()
+            .any(|token| matches!(token, VersionToken::Separator(':')))
+    {
+        return None;
+    }
+    Some((epoch, tokens))
 }
 
 fn normalize_version_tokens(mut tokens: Vec<VersionToken>) -> Vec<VersionToken> {
@@ -331,6 +361,7 @@ fn purl_package_names(purl: Option<&str>) -> Vec<String> {
     if matches!(kind, "cargo" | "deb" | "gem" | "npm" | "pypi" | "rpm")
         && let Some(name) = path.rsplit('/').next()
         && name != path
+        && !(kind == "npm" && path.starts_with('@'))
     {
         names.push(name.to_string());
     }
@@ -518,6 +549,18 @@ mod tests {
         assert!(sbom_name_candidates(&cargo).iter().any(|candidate| {
             candidate.source == CandidateSource::SbomPurl && candidate.normalized == "serde"
         }));
+
+        let scoped_npm = BomComponent {
+            group: None,
+            name: "angular-wrapper".to_string(),
+            version: Some("17.0.0".to_string()),
+            purl: Some("pkg:npm/%40angular/core@17.0.0".to_string()),
+            bom_ref: None,
+            raw: serde_json::json!({}),
+        };
+        assert!(!sbom_name_candidates(&scoped_npm).iter().any(|candidate| {
+            candidate.source == CandidateSource::SbomPurl && candidate.normalized == "core"
+        }));
     }
 
     #[test]
@@ -567,6 +610,16 @@ mod tests {
             Some(std::cmp::Ordering::Less)
         );
         assert_eq!(compare_versions("1 2", "1.2"), None);
+        assert_eq!(compare_versions(" 1.0", "1.0"), None);
+        assert_eq!(compare_versions("1.0 ", "1.0"), None);
+        assert_eq!(
+            compare_versions("1:2.0", "2.0"),
+            Some(std::cmp::Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("0:2.0", "2.0"),
+            Some(std::cmp::Ordering::Equal)
+        );
         assert_eq!(
             compare_versions("3.0.0", "3"),
             Some(std::cmp::Ordering::Equal)

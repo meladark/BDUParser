@@ -12,6 +12,7 @@ use crate::{
 use super::{BduUpdateStats, StorageError, StoredBug, StoredSbom, streebog256_hex};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/postgres");
+const BDU_ALIAS_BACKFILL_LOCK_KEY: i64 = 0x4244_5541_4C49_4153;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostgresSchemaKind {
@@ -494,12 +495,18 @@ async fn rebuild_bdu_aliases_for_records(
 }
 
 async fn rebuild_missing_bdu_aliases(pool: &PgPool) -> Result<(), StorageError> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(BDU_ALIAS_BACKFILL_LOCK_KEY)
+        .execute(&mut *transaction)
+        .await?;
     let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT v.id, v.raw_json FROM bdu_vulnerabilities v WHERE EXISTS (SELECT 1 FROM bdu_version_ranges r WHERE r.bdu_id = v.id) AND NOT EXISTS (SELECT 1 FROM bdu_name_aliases a WHERE a.bdu_id = v.id AND a.range_id IS NOT NULL)",
+        "SELECT v.id, v.raw_json FROM bdu_vulnerabilities v WHERE EXISTS (SELECT 1 FROM bdu_version_ranges r WHERE r.bdu_id = v.id AND NOT EXISTS (SELECT 1 FROM bdu_name_aliases a WHERE a.range_id = r.id))",
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *transaction)
     .await?;
     if rows.is_empty() {
+        transaction.commit().await?;
         return Ok(());
     }
 
@@ -507,7 +514,6 @@ async fn rebuild_missing_bdu_aliases(pool: &PgPool) -> Result<(), StorageError> 
         .into_iter()
         .map(|(_, raw_json)| serde_json::from_str::<BduComponent>(&raw_json))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut transaction = pool.begin().await?;
     for record in &records {
         let ranges = sqlx::query_as::<_, (i64, String)>(
             "SELECT id, name FROM bdu_version_ranges WHERE bdu_id = $1",
