@@ -7,7 +7,7 @@ use std::{
 };
 
 use bdu_parser::{
-    bd::{BD, load_sbom_components},
+    bd::{BD, default_sqlite_path, load_sbom_components},
     cyclonedx::{BomFormat, SpecVersion, convert_bytes, parse_bytes},
     get_excel, get_html, get_pdf_with_components_and_source, get_txt,
 };
@@ -47,7 +47,7 @@ enum Commands {
         quiet: bool,
     },
     Update {
-        #[arg(long, default_value = "bdu.sqlite")]
+        #[arg(long, default_value_os_t = default_sqlite_path().to_string_lossy().into_owned())]
         database: String,
         #[arg(long)]
         xlsx: Option<PathBuf>,
@@ -56,7 +56,7 @@ enum Commands {
     },
     Scan {
         sbom: PathBuf,
-        #[arg(long, default_value = "bdu.sqlite")]
+        #[arg(long, default_value_os_t = default_sqlite_path().to_string_lossy().into_owned())]
         database: String,
         #[arg(long)]
         full: bool,
@@ -67,7 +67,7 @@ enum Commands {
     },
     Report {
         sbom: PathBuf,
-        #[arg(long, default_value = "bdu.sqlite")]
+        #[arg(long, default_value_os_t = default_sqlite_path().to_string_lossy().into_owned())]
         database: String,
         #[arg(long, default_value = "report")]
         output_prefix: String,

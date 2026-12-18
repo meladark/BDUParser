@@ -52,6 +52,41 @@ cargo build
 
 ## CLI
 
+### macOS installation
+
+Install the CLI from the GitHub-hosted Homebrew tap:
+
+```bash
+brew tap meladark/bdu
+brew install bdu
+```
+
+On macOS the default SQLite database is stored in:
+
+```text
+~/Library/Application Support/BDUParser/bdu.sqlite
+```
+
+The directory and database are created on first use. Use `--database` to
+select another SQLite file or a PostgreSQL URL.
+
+### Release automation
+
+Published `vMAJOR.MINOR.PATCH` GitHub Releases contain native macOS arm64 and Intel archives.
+After a release is published, the `dispatch-homebrew` workflow validates both
+archives and sends a `repository_dispatch` event to
+`meladark/homebrew-bdu`. The tap verifies the assets again and commits the
+updated formula directly to its `main` branch.
+
+The cross-repository dispatch uses a GitHub App installed only on
+`meladark/homebrew-bdu`, with `Contents: Read and write` and `Metadata: Read`.
+The main repository needs these Actions secrets:
+
+```text
+HOMEBREW_APP_ID
+HOMEBREW_APP_PRIVATE_KEY
+```
+
 Сборка и справка:
 
 ```bash

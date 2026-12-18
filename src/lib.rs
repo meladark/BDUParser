@@ -776,7 +776,21 @@ where
 }
 
 fn truncate_excel_cell(value: &str) -> String {
-    value.chars().take(32_767).collect()
+    let mut sanitized = String::with_capacity(value.len());
+    let mut chars = value.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        if character == '_' && value[index..].starts_with("_x") {
+            let tail = &value[index + 2..];
+            if tail.len() >= 4 && !tail.is_char_boundary(4) {
+                sanitized.push('_');
+                sanitized.push(' ');
+                chars.next();
+                continue;
+            }
+        }
+        sanitized.push(character);
+    }
+    sanitized.chars().take(32_767).collect()
 }
 
 /// Сгенерировать Excel отчет по полученным багам от `self.find`.

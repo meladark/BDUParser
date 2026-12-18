@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -27,6 +27,69 @@ pub struct Bugs {
 pub struct BD {
     client: Option<tokio_postgres::Client>,
     storage: Option<Storage>,
+}
+
+pub fn default_sqlite_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| {
+                home.join("Library")
+                    .join("Application Support")
+                    .join("BDUParser")
+                    .join("bdu.sqlite")
+            })
+            .unwrap_or_else(|| PathBuf::from("bdu.sqlite"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PathBuf::from("bdu.sqlite")
+    }
+}
+
+async fn migrate_legacy_default_sqlite_path(path: &Path) -> Result<(), String> {
+    let default_path = default_sqlite_path();
+    migrate_legacy_sqlite_path(path, Path::new("bdu.sqlite"), &default_path).await
+}
+
+async fn migrate_legacy_sqlite_path(
+    path: &Path,
+    legacy_path: &Path,
+    default_path: &Path,
+) -> Result<(), String> {
+    if path == default_path && legacy_path != path && legacy_path.exists() && !path.exists() {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!(
+                    "Failed to create SQLite directory {}: {error}",
+                    parent.display()
+                )
+            })?;
+        }
+        if fs::rename(legacy_path, path).is_err() {
+            let source_storage = Storage::open(DatabaseConfig::Sqlite {
+                path: legacy_path.to_path_buf(),
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            drop(source_storage);
+            let source_pool = sqlx::SqlitePool::connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new().filename(legacy_path),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            sqlx::query("VACUUM INTO ?")
+                .bind(path.to_string_lossy().as_ref())
+                .execute(&source_pool)
+                .await
+                .map_err(|error| format!("Failed to copy legacy SQLite database: {error}"))?;
+            source_pool.close().await;
+            fs::remove_file(legacy_path)
+                .map_err(|error| format!("Failed to remove legacy SQLite database: {error}"))?;
+        }
+    }
+    Ok(())
 }
 
 impl BD {
@@ -59,6 +122,19 @@ impl BD {
     }
 
     pub async fn sqlite(path: impl AsRef<Path>) -> Result<Self, String> {
+        migrate_legacy_default_sqlite_path(path.as_ref()).await?;
+        if let Some(parent) = path
+            .as_ref()
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!(
+                    "Failed to create SQLite directory {}: {error}",
+                    parent.display()
+                )
+            })?;
+        }
         let storage = Storage::open(DatabaseConfig::Sqlite {
             path: path.as_ref().to_path_buf(),
         })
@@ -857,7 +933,7 @@ fn parse_version_fragment(version: Option<&String>, re: &Regex, capture_names: &
 
 #[cfg(test)]
 mod compatibility_tests {
-    use super::BD;
+    use super::{BD, migrate_legacy_sqlite_path};
     use rust_xlsxwriter::Workbook;
     use sqlx::SqlitePool;
 
@@ -868,6 +944,21 @@ mod compatibility_tests {
 
     #[test]
     fn legacy_update_signature_remains_compilable() {}
+
+    #[tokio::test]
+    async fn migrates_legacy_sqlite_path_only_when_new_path_is_absent() {
+        let temp_dir = tempdir::TempDir::new("bdu-default-db-migration").unwrap();
+        let legacy = temp_dir.path().join("bdu.sqlite");
+        let current = temp_dir.path().join("Application Support/bdu.sqlite");
+        std::fs::write(&legacy, b"sqlite").unwrap();
+
+        migrate_legacy_sqlite_path(&current, &legacy, &current)
+            .await
+            .unwrap();
+
+        assert!(current.exists());
+        assert!(!legacy.exists());
+    }
 
     #[tokio::test]
     async fn local_xlsx_update() {

@@ -5,6 +5,22 @@ use std::{
 
 use rust_xlsxwriter::Workbook;
 
+#[test]
+#[cfg(target_os = "macos")]
+fn default_sqlite_path_uses_macos_application_support() {
+    let path = bdu_parser::bd::default_sqlite_path();
+    assert!(path.ends_with("Library/Application Support/BDUParser/bdu.sqlite"));
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn default_sqlite_path_uses_relative_fallback_outside_macos() {
+    assert_eq!(
+        bdu_parser::bd::default_sqlite_path(),
+        std::path::PathBuf::from("bdu.sqlite")
+    );
+}
+
 async fn seeded_report_database(path: &std::path::Path) {
     bdu_parser::storage::SqliteStorage::open(path.to_path_buf())
         .await
