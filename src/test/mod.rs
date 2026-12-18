@@ -110,7 +110,7 @@ mod test {
         let components = load_sbom_components(&"extra/cleaned_data.json".to_string())
             .expect("failed to collect components for PDF report");
         let bugs = t
-            .find(&"extra/cleaned_data.json".to_string(), true)
+            .find(&"extra/cleaned_data.json".to_string(), false)
             .await
             .expect("failed to collect vulnerabilities for PDF report");
 
@@ -130,7 +130,7 @@ mod test {
     #[tokio::test]
     async fn test_excel_file() {
         let t = BD::new(&test_database_url()).await.expect("Error New");
-        match t.find(&"extra/cleaned_data.json".to_string(), true).await {
+        match t.find(&"extra/cleaned_data.json".to_string(), false).await {
             Ok(bugs) => {
                 match get_excel(bugs, &"test_excel".to_string()) {
                     Ok(_) => println!("Excel report created: test_excel.xlsx"),
@@ -221,6 +221,57 @@ mod test {
             "Уязвима с версии 1.0.0 по версию 1.1.1 включительно"
         );
 
+        fs::remove_file(report_path).expect("failed to delete xlsx report");
+    }
+
+    #[test]
+    fn test_excel_truncates_long_unicode_cells_without_panicking() {
+        let file_name = format!("long-excel-report-{}", std::process::id());
+        let report_path = format!("{}.xlsx", file_name);
+        let long_version = "п".repeat(32_767);
+        let bug = Bugs {
+            component: sbom5::Component {
+                name: "openssl".to_string(),
+                version: Some("1.0.0".to_string()),
+                ..Default::default()
+            },
+            vuln: bdu::Component {
+                id: "BDU:2024-0001".to_string(),
+                versions: vec![bdu::Version {
+                    name: "openssl".to_string(),
+                    only: Some(long_version),
+                    ..Default::default()
+                }],
+                info: Some("_xorg.html _xпроверка".to_string()),
+                ..Default::default()
+            },
+        };
+
+        let result = std::panic::catch_unwind(|| get_excel(vec![bug], &file_name));
+        assert!(
+            result.is_ok(),
+            "Excel generation must not panic on long Unicode"
+        );
+        result.unwrap().expect("failed to create long Excel report");
+        let mut workbook: Xlsx<_> =
+            open_workbook(&report_path).expect("failed to open xlsx report");
+        let range = workbook
+            .worksheet_range("Report")
+            .expect("failed to read report sheet");
+        let vulnerable_versions = range
+            .get_value((1, 4))
+            .expect("missing vulnerable versions")
+            .to_string();
+        assert_eq!(vulnerable_versions.chars().count(), 32_767);
+        assert!(vulnerable_versions.starts_with("Уязвима только версия "));
+        assert!(vulnerable_versions.ends_with('п'));
+        assert_eq!(
+            range
+                .get_value((1, 11))
+                .expect("missing additional info")
+                .to_string(),
+            "_xorg.html _xпроверка"
+        );
         fs::remove_file(report_path).expect("failed to delete xlsx report");
     }
 
@@ -371,7 +422,7 @@ mod test {
         let file_name = "dist/test_html_report".to_string();
         let t = BD::new(&test_database_url()).await.expect("Error New");
         let bugs = t
-            .find(&"extra/cleaned_data.json".to_string(), true)
+            .find(&"extra/cleaned_data.json".to_string(), false)
             .await
             .expect("failed to collect vulnerabilities for HTML report");
 

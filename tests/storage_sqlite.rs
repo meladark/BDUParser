@@ -53,6 +53,41 @@ async fn sqlite_stores_and_reuses_sbom_by_streebog_hash() {
 }
 
 #[tokio::test]
+async fn sqlite_creates_matching_alias_tables_and_indexes() {
+    let path = storage_path("matching-alias-schema");
+    let _ = std::fs::remove_file(&path);
+    let storage = Storage::open(DatabaseConfig::Sqlite { path: path.clone() })
+        .await
+        .unwrap();
+    drop(storage);
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap();
+    for table in ["bdu_name_aliases", "sbom_component_aliases"] {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(exists, 1, "missing alias table {table}");
+    }
+
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%normalized%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(indexes.len() >= 2, "normalized alias indexes are missing");
+
+    drop(pool);
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
 async fn sqlite_distinguishes_different_source_bytes_with_the_same_bom() {
     let path = storage_path("hash");
     let _ = std::fs::remove_file(&path);

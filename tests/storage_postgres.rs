@@ -4,7 +4,7 @@ use bdu_parser::{
 };
 use rust_xlsxwriter::Workbook;
 use sqlx::{PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
-use std::{error::Error, str::FromStr};
+use std::{collections::HashSet, error::Error, str::FromStr};
 use streebog::{Digest, Streebog256};
 
 #[test]
@@ -101,6 +101,18 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
     worksheet.write_string(1, 0, "header")?;
     worksheet.write_string(2, 0, "header")?;
     worksheet.write_string(3, 0, "BDU:2026-0001")?;
+    worksheet.write_string(3, 4, "OpenSSL")?;
+    worksheet.write_string(3, 5, "3.0.0 (OpenSSL)")?;
+    worksheet.write_string(4, 0, "BDU:2026-0002")?;
+    worksheet.write_string(4, 4, "backports.tarfile")?;
+    worksheet.write_string(4, 5, "1.2.0 (backports.tarfile)")?;
+    worksheet.write_string(5, 0, "BDU:2026-0003")?;
+    worksheet.write_string(5, 3, "Acme Corp")?;
+    worksheet.write_string(5, 4, "Widget")?;
+    worksheet.write_string(5, 5, "1.0 (Widget)")?;
+    worksheet.write_string(6, 0, "BDU:2026-0004")?;
+    worksheet.write_string(6, 4, "Curl")?;
+    worksheet.write_string(6, 5, "до 2.0 включительно (Curl)")?;
     workbook.save(&xlsx_path)?;
 
     let database = BD::from_database_url(url)
@@ -110,8 +122,65 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
         .update_with_stats_from_xlsx(&xlsx_path)
         .await
         .map_err(std::io::Error::other)?;
-    assert_eq!(stats.new_records, 1);
-    assert_eq!(stats.total_records, 1);
+    assert_eq!(stats.new_records, 4);
+    assert_eq!(stats.total_records, 4);
+    drop(database);
+
+    let pool = PgPoolOptions::new().max_connections(2).connect(url).await?;
+    sqlx::query("DELETE FROM bdu_name_aliases")
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+
+    let first = Storage::open(DatabaseConfig::Postgres {
+        url: url.to_owned(),
+    });
+    let second = Storage::open(DatabaseConfig::Postgres {
+        url: url.to_owned(),
+    });
+    let (first, second) = tokio::join!(first, second);
+    first?;
+    second?;
+
+    let database = BD::from_database_url(url)
+        .await
+        .map_err(std::io::Error::other)?;
+    let sbom_path = temp_dir.path().join("bom.json");
+    std::fs::write(
+        &sbom_path,
+        serde_json::json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.7",
+            "version": 1,
+            "components": [
+                {"bom-ref": "duplicate-openssl", "name": "openssl", "version": "3.0.0"},
+                {"name": "openssl", "version": "3.0.0"},
+                {"name": "generated-name", "version": "1.2.0", "purl": "pkg:pypi/backports.tarfile@1.2.0"},
+                {"group": "Acme Corp", "name": "Widget", "version": "1.0"},
+                {"name": "curl", "version": "2.0"},
+                {"name": "not-openssl", "version": "3.0.0"}
+            ]
+        })
+        .to_string(),
+    )?;
+    let findings = database
+        .find(&sbom_path.to_string_lossy().into_owned(), false)
+        .await
+        .map_err(std::io::Error::other)?;
+    let finding_ids = findings
+        .iter()
+        .map(|finding| finding.vuln.id.clone())
+        .collect::<HashSet<_>>();
+    assert_eq!(findings.len(), 5);
+    assert_eq!(
+        finding_ids,
+        HashSet::from([
+            "BDU:2026-0001".to_string(),
+            "BDU:2026-0002".to_string(),
+            "BDU:2026-0003".to_string(),
+            "BDU:2026-0004".to_string(),
+        ])
+    );
     drop(database);
 
     let pool = PgPoolOptions::new().max_connections(2).connect(url).await?;
@@ -121,8 +190,18 @@ async fn run_local_xlsx_update(url: &str) -> Result<(), Box<dyn Error>> {
     let ranges: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_version_ranges")
         .fetch_one(&pool)
         .await?;
-    assert_eq!(vulnerabilities, 1);
-    assert_eq!(ranges, 0);
+    let aliases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bdu_name_aliases")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(vulnerabilities, 4);
+    assert_eq!(ranges, 4);
+    let aliased_ranges: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT range_id) FROM bdu_name_aliases WHERE range_id IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(aliased_ranges, 4);
+    assert!(aliases >= 4);
     pool.close().await;
     Ok(())
 }
@@ -180,6 +259,13 @@ async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
         )
     {
         return Err("migrated version range values are incorrect".into());
+    }
+    let range_aliases: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM bdu_name_aliases WHERE range_id IS NOT NULL")
+            .fetch_one(&pool)
+            .await?;
+    if range_aliases != 1 {
+        return Err("migrated BDU ranges did not receive range-scoped aliases".into());
     }
     let (document_id, content_hash, spec_version, source_bytes): (i64, String, String, Vec<u8>) =
         sqlx::query_as("SELECT id, content_hash, spec_version, source_bytes FROM sbom_documents")
@@ -244,6 +330,27 @@ async fn run_legacy_migration_checks(url: &str) -> Result<(), Box<dyn Error>> {
     assert_count(&pool, "sbom_documents", 1).await?;
     assert_count(&pool, "bdu_sbom_components", 1).await?;
     pool.close().await;
+
+    let temp_dir = tempdir::TempDir::new("bdu-postgres-legacy-match")?;
+    let sbom_path = temp_dir.path().join("bom.json");
+    let normalized_match_source = serde_json::json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "version": 1,
+        "components": [{"name": "Demo", "version": "1.5.0"}]
+    });
+    std::fs::write(&sbom_path, normalized_match_source.to_string())?;
+    let database = BD::from_database_url(url)
+        .await
+        .map_err(std::io::Error::other)?;
+    let findings = database
+        .find(&sbom_path.to_string_lossy().into_owned(), false)
+        .await
+        .map_err(std::io::Error::other)?;
+    if findings.len() != 1 || findings[0].vuln.id != "CVE-TEST-1" {
+        return Err("migrated normalized aliases did not match the legacy SBOM".into());
+    }
+    drop(database);
     Ok(())
 }
 

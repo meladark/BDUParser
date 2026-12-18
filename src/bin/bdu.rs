@@ -375,7 +375,10 @@ async fn report(
         .await
         .map_err(CliError::runtime)?;
     let sbom_path = sbom.to_string_lossy().into_owned();
-    let bugs = db.find(&sbom_path, full).await.map_err(CliError::runtime)?;
+    let bugs = db
+        .find_for_reports(&sbom_path, full)
+        .await
+        .map_err(CliError::runtime)?;
     if bugs.is_empty() {
         let envelope = report_envelope(&sbom_path, &database, full, &bugs, &[]);
         emit_report_output(
