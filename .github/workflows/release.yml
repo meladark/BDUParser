@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: macos-14
+            target: aarch64-apple-darwin
+          - runner: macos-13
+            target: x86_64-apple-darwin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build CLI
+        run: cargo build --release --bin bdu
+
+      - name: Package CLI
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          archive="bdu-${version}-${TARGET}.tar.gz"
+          staging="release/${TARGET}"
+          mkdir -p "$staging"
+          install -m 0755 target/release/bdu "$staging/bdu"
+          tar -C "$staging" -czf "release/$archive" bdu
+          shasum -a 256 "release/$archive" > "release/$archive.sha256"
+          test -x "$staging/bdu"
+          tar -tzf "release/$archive" | grep -Fx bdu
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bdu-${{ matrix.target }}
+          path: release/bdu-*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bdu-*
+          merge-multiple: true
+          path: release
+
+      - name: Validate release assets
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            archive="release/bdu-${version}-${target}.tar.gz"
+            checksum="${archive}.sha256"
+            test -s "$archive"
+            test -s "$checksum"
+            (cd release && shasum -a 256 -c "$(basename "$checksum")")
+          done
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --generate-notes
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" release/* --clobber

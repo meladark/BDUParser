@@ -1,0 +1,55 @@
+name: Dispatch Homebrew tap update
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Install GitHub App token action
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.HOMEBREW_APP_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: meladark
+          repositories: homebrew-bdu
+
+      - name: Validate published macOS assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir -p release-assets
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            archive="bdu-${version}-${target}.tar.gz"
+            checksum="${archive}.sha256"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$archive" --pattern "$checksum" --dir release-assets
+            (cd release-assets && shasum -a 256 -c "$checksum")
+          done
+
+      - name: Dispatch release to tap
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          set -euo pipefail
+          gh api repos/meladark/homebrew-bdu/dispatches \
+            --method POST \
+            -f event_type=bdu_release_published \
+            -f "client_payload[release_tag]=$TAG" \
+            -f "client_payload[release_id]=$RELEASE_ID"
