@@ -52,6 +52,24 @@ cargo build
 
 ## CLI
 
+### macOS installation
+
+Install the CLI from the GitHub-hosted Homebrew tap:
+
+```bash
+brew tap meladark/bdu
+brew install bdu
+```
+
+On macOS the default SQLite database is stored in:
+
+```text
+~/Library/Application Support/BDUParser/bdu.sqlite
+```
+
+The directory and database are created on first use. Use `--database` to
+select another SQLite file or a PostgreSQL URL.
+
 Сборка и справка:
 
 ```bash

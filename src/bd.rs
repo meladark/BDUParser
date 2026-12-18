@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -27,6 +27,25 @@ pub struct Bugs {
 pub struct BD {
     client: Option<tokio_postgres::Client>,
     storage: Option<Storage>,
+}
+
+pub fn default_sqlite_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| {
+                home.join("Library")
+                    .join("Application Support")
+                    .join("BDUParser")
+                    .join("bdu.sqlite")
+            })
+            .unwrap_or_else(|| PathBuf::from("bdu.sqlite"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PathBuf::from("bdu.sqlite")
+    }
 }
 
 impl BD {
@@ -59,6 +78,18 @@ impl BD {
     }
 
     pub async fn sqlite(path: impl AsRef<Path>) -> Result<Self, String> {
+        if let Some(parent) = path
+            .as_ref()
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!(
+                    "Failed to create SQLite directory {}: {error}",
+                    parent.display()
+                )
+            })?;
+        }
         let storage = Storage::open(DatabaseConfig::Sqlite {
             path: path.as_ref().to_path_buf(),
         })
