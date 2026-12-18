@@ -91,7 +91,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha' | grep -Fx "${GITHUB_SHA}"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha' | grep -Fx "${GITHUB_SHA}"
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
           fi
