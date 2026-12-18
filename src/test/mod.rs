@@ -262,8 +262,7 @@ mod test {
             .get_value((1, 4))
             .expect("missing vulnerable versions")
             .to_string();
-        assert!(vulnerable_versions.len() <= 32_767);
-        assert!(vulnerable_versions.chars().count() < 32_767);
+        assert_eq!(vulnerable_versions.chars().count(), 32_767);
         assert!(vulnerable_versions.starts_with("Уязвима только версия "));
         assert!(vulnerable_versions.ends_with('п'));
         assert_eq!(
@@ -271,7 +270,7 @@ mod test {
                 .get_value((1, 11))
                 .expect("missing additional info")
                 .to_string(),
-            "_xorg.html _xпроверка"
+            "_xorg.html _ проверка"
         );
         fs::remove_file(report_path).expect("failed to delete xlsx report");
     }
