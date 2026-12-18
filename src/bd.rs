@@ -48,6 +48,36 @@ pub fn default_sqlite_path() -> PathBuf {
     }
 }
 
+fn migrate_legacy_default_sqlite_path(path: &Path) -> Result<(), String> {
+    let default_path = default_sqlite_path();
+    migrate_legacy_sqlite_path(path, Path::new("bdu.sqlite"), &default_path)
+}
+
+fn migrate_legacy_sqlite_path(
+    path: &Path,
+    legacy_path: &Path,
+    default_path: &Path,
+) -> Result<(), String> {
+    if path == default_path && legacy_path != path && legacy_path.exists() && !path.exists() {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!(
+                    "Failed to create SQLite directory {}: {error}",
+                    parent.display()
+                )
+            })?;
+        }
+        fs::rename(legacy_path, path).map_err(|error| {
+            format!(
+                "Failed to migrate legacy SQLite database {} to {}: {error}",
+                legacy_path.display(),
+                path.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 impl BD {
     #[allow(dead_code)]
     /// Создание нового подключения.
@@ -78,6 +108,7 @@ impl BD {
     }
 
     pub async fn sqlite(path: impl AsRef<Path>) -> Result<Self, String> {
+        migrate_legacy_default_sqlite_path(path.as_ref())?;
         if let Some(parent) = path
             .as_ref()
             .parent()
@@ -888,7 +919,7 @@ fn parse_version_fragment(version: Option<&String>, re: &Regex, capture_names: &
 
 #[cfg(test)]
 mod compatibility_tests {
-    use super::BD;
+    use super::{BD, migrate_legacy_sqlite_path};
     use rust_xlsxwriter::Workbook;
     use sqlx::SqlitePool;
 
@@ -899,6 +930,19 @@ mod compatibility_tests {
 
     #[test]
     fn legacy_update_signature_remains_compilable() {}
+
+    #[test]
+    fn migrates_legacy_sqlite_path_only_when_new_path_is_absent() {
+        let temp_dir = tempdir::TempDir::new("bdu-default-db-migration").unwrap();
+        let legacy = temp_dir.path().join("bdu.sqlite");
+        let current = temp_dir.path().join("Application Support/bdu.sqlite");
+        std::fs::write(&legacy, b"sqlite").unwrap();
+
+        migrate_legacy_sqlite_path(&current, &legacy, &current).unwrap();
+
+        assert!(current.exists());
+        assert!(!legacy.exists());
+    }
 
     #[tokio::test]
     async fn local_xlsx_update() {

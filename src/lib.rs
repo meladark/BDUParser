@@ -779,17 +779,14 @@ fn truncate_excel_cell(value: &str) -> String {
     let mut sanitized = String::with_capacity(value.len());
     let mut chars = value.char_indices().peekable();
     while let Some((index, character)) = chars.next() {
-        if character == '_'
-            && value[index..].starts_with("_x")
-            && value[index + 2..]
-                .chars()
-                .next()
-                .is_some_and(|next| !next.is_ascii())
-        {
-            sanitized.push('_');
-            sanitized.push(' ');
-            chars.next();
-            continue;
+        if character == '_' && value[index..].starts_with("_x") {
+            let tail = &value[index + 2..];
+            if tail.len() >= 4 && !tail.is_char_boundary(4) {
+                sanitized.push('_');
+                sanitized.push(' ');
+                chars.next();
+                continue;
+            }
         }
         sanitized.push(character);
     }

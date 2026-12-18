@@ -242,7 +242,7 @@ mod test {
                     only: Some(long_version),
                     ..Default::default()
                 }],
-                info: Some("_xorg.html _xпроверка".to_string()),
+                info: Some("_xorg.html _xпроверка _x1проверка".to_string()),
                 ..Default::default()
             },
         };
@@ -270,7 +270,7 @@ mod test {
                 .get_value((1, 11))
                 .expect("missing additional info")
                 .to_string(),
-            "_xorg.html _ проверка"
+            "_xorg.html _xпроверка _ 1проверка"
         );
         fs::remove_file(report_path).expect("failed to delete xlsx report");
     }
