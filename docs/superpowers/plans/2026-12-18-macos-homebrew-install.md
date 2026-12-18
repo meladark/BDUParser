@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, Clap, GitHub Actions, GitHub Releases, Homebrew Ruby formula, GitHub App installation tokens.
 
-**Spec:** `docs/superpowers/specs/2026-02-20-macos-homebrew-install-design.md`
+**Spec:** `docs/superpowers/specs/2026-12-18-macos-homebrew-install-design.md`
 
 ## Global Constraints
 

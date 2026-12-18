@@ -48,12 +48,12 @@ pub fn default_sqlite_path() -> PathBuf {
     }
 }
 
-fn migrate_legacy_default_sqlite_path(path: &Path) -> Result<(), String> {
+async fn migrate_legacy_default_sqlite_path(path: &Path) -> Result<(), String> {
     let default_path = default_sqlite_path();
-    migrate_legacy_sqlite_path(path, Path::new("bdu.sqlite"), &default_path)
+    migrate_legacy_sqlite_path(path, Path::new("bdu.sqlite"), &default_path).await
 }
 
-fn migrate_legacy_sqlite_path(
+async fn migrate_legacy_sqlite_path(
     path: &Path,
     legacy_path: &Path,
     default_path: &Path,
@@ -67,13 +67,27 @@ fn migrate_legacy_sqlite_path(
                 )
             })?;
         }
-        fs::rename(legacy_path, path).map_err(|error| {
-            format!(
-                "Failed to migrate legacy SQLite database {} to {}: {error}",
-                legacy_path.display(),
-                path.display()
+        if fs::rename(legacy_path, path).is_err() {
+            let source_storage = Storage::open(DatabaseConfig::Sqlite {
+                path: legacy_path.to_path_buf(),
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            drop(source_storage);
+            let source_pool = sqlx::SqlitePool::connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new().filename(legacy_path),
             )
-        })?;
+            .await
+            .map_err(|error| error.to_string())?;
+            sqlx::query("VACUUM INTO ?")
+                .bind(path.to_string_lossy().as_ref())
+                .execute(&source_pool)
+                .await
+                .map_err(|error| format!("Failed to copy legacy SQLite database: {error}"))?;
+            source_pool.close().await;
+            fs::remove_file(legacy_path)
+                .map_err(|error| format!("Failed to remove legacy SQLite database: {error}"))?;
+        }
     }
     Ok(())
 }
@@ -108,7 +122,7 @@ impl BD {
     }
 
     pub async fn sqlite(path: impl AsRef<Path>) -> Result<Self, String> {
-        migrate_legacy_default_sqlite_path(path.as_ref())?;
+        migrate_legacy_default_sqlite_path(path.as_ref()).await?;
         if let Some(parent) = path
             .as_ref()
             .parent()
@@ -931,14 +945,16 @@ mod compatibility_tests {
     #[test]
     fn legacy_update_signature_remains_compilable() {}
 
-    #[test]
-    fn migrates_legacy_sqlite_path_only_when_new_path_is_absent() {
+    #[tokio::test]
+    async fn migrates_legacy_sqlite_path_only_when_new_path_is_absent() {
         let temp_dir = tempdir::TempDir::new("bdu-default-db-migration").unwrap();
         let legacy = temp_dir.path().join("bdu.sqlite");
         let current = temp_dir.path().join("Application Support/bdu.sqlite");
         std::fs::write(&legacy, b"sqlite").unwrap();
 
-        migrate_legacy_sqlite_path(&current, &legacy, &current).unwrap();
+        migrate_legacy_sqlite_path(&current, &legacy, &current)
+            .await
+            .unwrap();
 
         assert!(current.exists());
         assert!(!legacy.exists());

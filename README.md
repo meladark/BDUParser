@@ -72,7 +72,7 @@ select another SQLite file or a PostgreSQL URL.
 
 ### Release automation
 
-Published `v*` GitHub Releases contain native macOS arm64 and Intel archives.
+Published `vMAJOR.MINOR.PATCH` GitHub Releases contain native macOS arm64 and Intel archives.
 After a release is published, the `dispatch-homebrew` workflow validates both
 archives and sends a `repository_dispatch` event to
 `meladark/homebrew-bdu`. The tap verifies the assets again and commits the
