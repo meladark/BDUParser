@@ -271,7 +271,7 @@ mod test {
                 .get_value((1, 11))
                 .expect("missing additional info")
                 .to_string(),
-            "_ xorg.html _ xпроверка"
+            "_xorg.html _xпроверка"
         );
         fs::remove_file(report_path).expect("failed to delete xlsx report");
     }

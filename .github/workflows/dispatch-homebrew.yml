@@ -38,7 +38,7 @@ jobs:
             checksum="${archive}.sha256"
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
               --pattern "$archive" --pattern "$checksum" --dir release-assets
-            (cd release-assets && shasum -a 256 -c "$checksum")
+            (cd release-assets && shasum -a 256 -c "$(basename "$checksum")")
           done
 
       - name: Dispatch release to tap

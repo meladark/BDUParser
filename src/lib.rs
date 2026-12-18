@@ -776,22 +776,45 @@ where
 }
 
 fn truncate_excel_cell(value: &str) -> String {
-    let mut sanitized = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character == '_' && chars.peek() == Some(&'x') {
-            sanitized.push('_');
-            sanitized.push(' ');
+    const MAX_BYTES: usize = 32_767;
+    let mut result = String::with_capacity(value.len().min(MAX_BYTES));
+    let mut index = 0;
+    let mut encoded_bytes = 0;
+    while index < value.len() {
+        let remaining = &value[index..];
+        let escape_len = if remaining.len() >= 7
+            && remaining.as_bytes()[0] == b'_'
+            && remaining.as_bytes()[1] == b'x'
+            && remaining.as_bytes()[2..6].iter().all(u8::is_ascii_hexdigit)
+            && remaining.as_bytes()[6] == b'_'
+        {
+            7
+        } else {
+            0
+        };
+        if escape_len > 0 {
+            if encoded_bytes + escape_len + 6 > MAX_BYTES {
+                break;
+            }
+            result.push_str(&remaining[..escape_len]);
+            encoded_bytes += escape_len + 6;
+            index += escape_len;
             continue;
         }
-        sanitized.push(character);
-    }
 
-    let mut end = sanitized.len().min(32_767);
-    while !sanitized.is_char_boundary(end) {
-        end -= 1;
+        let character = remaining
+            .chars()
+            .next()
+            .expect("cell index must be a character boundary");
+        let byte_len = character.len_utf8();
+        if encoded_bytes + byte_len > MAX_BYTES {
+            break;
+        }
+        result.push(character);
+        encoded_bytes += byte_len;
+        index += byte_len;
     }
-    sanitized[..end].to_string()
+    result
 }
 
 /// Сгенерировать Excel отчет по полученным багам от `self.find`.

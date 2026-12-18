@@ -12,5 +12,5 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   checksum="${archive}.sha256"
   gh release download "$tag" --repo "$repo" \
     --pattern "$archive" --pattern "$checksum" --dir "$output_dir"
-  (cd "$output_dir" && shasum -a 256 -c "$checksum")
+  (cd "$output_dir" && shasum -a 256 -c "$(basename "$checksum")")
 done
